@@ -31,7 +31,29 @@ SPLIT_MODES = ("auto", "on", "off")
 #: strata_control/drafting.py MODES (tests/terminal/test_drafting.py keeps the two the same)
 DRAFTING_MODES = ("auto", "mtp", "dflash2", "off")
 #: setup.py DRAFT_VOCABS (tests/terminal/test_launch_draft_vocab.py keeps the two the same)
-DRAFT_VOCAB_MODES = ("cjk", "en", "cyrillic", "fr", "latin")
+DRAFT_VOCAB_MODES = ("cjk", "en", "cyrillic", "fr", "latin", "arabic")
+KV_MODES = ("int8", "q4_0", "k8v4", "fp16", "fp8", "k8v8")
+INKLING_KV_MODES_CUDA = ("fp16", "fp8", "k8v8", "k8v4")
+INKLING_KV_MODES_SAFE = ("fp16", "fp8")        # #6681: HIP/Metal/SYCL support fp16 and fp8 only (k8v4/k8v8 OOM on HIP)
+
+
+def inkling_kv_modes(backend: str | None = None) -> tuple[str, ...]:
+    """KV cache formats supported by strata-inkling for `backend` (fp16/fp8 on HIP/Metal/SYCL; fp16/fp8/k8v8/k8v4 on CUDA)."""
+    return INKLING_KV_MODES_SAFE if str(backend or "").strip().lower() in ("hip", "metal", "sycl") else INKLING_KV_MODES_CUDA
+
+
+def safe_inkling_kv(kv: str | None, backend: str | None = None) -> tuple[str | None, bool]:
+    """Return (effective_kv, clamped) for Inkling-2-Mini: clamps k8v4/k8v8 -> fp8 on HIP/Metal/SYCL (#6681)."""
+    if not kv:
+        return None, False
+    val = str(kv).strip().lower()
+    allowed = inkling_kv_modes(backend)
+    if val in allowed:
+        return val, False
+    if val in ("k8v4", "k8v8"):
+        return "fp8", True
+    return None, False
+
 
 SPEED_MODES = ("faster", "full")             # DeepSeek: 5 experts per word (Faster) or all 6 (Full quality)
 FASTER_VRAM_GIB = 16.0                        # the engine's rule (src/dsv41/ds4_experts_rule.hpp): `--experts auto` is 5 when the cards used total 16 GiB or less
@@ -62,7 +84,6 @@ def speed_words(speed: str, default: bool) -> str:
     if speed == "faster":
         return "Faster" + (" (default on this PC)" if default else "")
     return "Full quality" + (" (default on this PC)" if default else "") + ": all 6 experts per word"
-KV_MODES = ("int8", "q4_0", "k8v4", "fp16")
 DEFAULT_PORT = 8080
 
 #: How many requests the card can answer at once (the spec's "fit to card" default): by graphics memory.
@@ -261,9 +282,12 @@ def check_parallel(s: LaunchSettings, *, vram_gb: float | None, fitted: int | No
     out: list[Notice] = []
     if s.parallel is None:
         return out
-    if not 1 <= int(s.parallel) <= 8:
-        out.append(Notice("error", f"{s.parallel} requests at once is outside what the engine can do (1 to 8).",
-                          "Pick a number from 1 to 8."))
+    max_p = 64 if s.family == "inkling-2-mini" else 8
+    if not 1 <= int(s.parallel) <= max_p:
+        out.append(Notice("error", f"{s.parallel} requests at once is outside what the engine can do (1 to {max_p}).",
+                          f"Pick a number from 1 to {max_p}."))
+        return out
+    if s.family == "inkling-2-mini":
         return out
     fitted = fit_parallel(vram_gb) if fitted is None else fitted
     if vram_gb and s.parallel > fitted:

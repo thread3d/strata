@@ -2,6 +2,7 @@
 fetched, checked, started once, switched to, the old folder removed; and left alone, with one plain line, when anything goes wrong."""
 from __future__ import annotations
 
+import json
 import os
 import shutil
 import sys
@@ -14,6 +15,11 @@ from strata_control import dsv41_engine  # noqa: E402
 from tests.terminal import update_fixture as fx  # noqa: E402
 from tests.terminal.test_dsv41_engine import Dsv41Engine, build  # noqa: E402
 import feed_tool  # noqa: E402
+
+
+def _dsv41_member(folder):
+    """The feed's dsv41 member (feed_tool.build_feed(dsv41_member=...)): the entry files of the engine packages in `folder`."""
+    return {"packages": [json.loads(p.read_text(encoding="utf-8")) for p in sorted(Path(folder).glob("*.entry.json"))]}
 
 
 class Upgrade(Dsv41Engine):
@@ -112,7 +118,7 @@ class Upgrade(Dsv41Engine):
         other = fx.make_key()
         folder = build(self.root / "other", "0.1.49.1", other)
         feed_tool.pack_engine(folder, self.release / "dsv41", url_prefix="dsv41/")
-        feed_tool.build_feed(self.release, key=self.key, sequence=3, dsv41_dir=self.release / "dsv41")      # (the feed is ours, the package is not)
+        feed_tool.build_feed(self.release, key=self.key, sequence=3, dsv41_member=_dsv41_member(self.release / "dsv41"))      # (the feed is ours, the package is not)
         lines = []
         self.assertIsNone(self.upgrade(lines))
         self.assertEqual(self.folders(), ["0.1.49"])

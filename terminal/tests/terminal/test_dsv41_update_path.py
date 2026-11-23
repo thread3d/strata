@@ -199,7 +199,7 @@ class UpdatePath(_up.Upgrade):
         for name in ("runtime.py", "dsv41_paths.py"):
             tree = ast.parse((Path(__file__).resolve().parents[2] / "strata_control" / name).read_text(encoding="utf-8"))
             imported = set()
-            for node in ast.walk(tree):
+            for node in tree.body:      # module-level imports only: a lazy import inside a function is not an import-time dependency
                 if isinstance(node, ast.Import):
                     imported.update(a.name for a in node.names)
                 elif isinstance(node, ast.ImportFrom) and node.module:

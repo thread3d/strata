@@ -12,7 +12,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "packaging"))
+sys.path.insert(0, str(Path(__file__).resolve().parents[2].parent / "tools" / "packaging"))
 import feed_tool  # noqa: E402
 import package_engine  # noqa: E402
 from strata_control import components, dsv41_engine, engine_component as ec, signing  # noqa: E402
@@ -34,6 +34,11 @@ def build(parent: Path, version: str, key: dict, padding: int = 0) -> Path:
                                   min_driver={"nvidia": "580.65"}, build_id=f"dsv41-{version}", variant="cuda13")
     feed_tool.sign_package(folder, key)
     return folder
+
+
+def _dsv41_member(folder):
+    """The feed's dsv41 member (feed_tool.build_feed(dsv41_member=...)): the entry files of the engine packages in `folder`."""
+    return {"packages": [json.loads(p.read_text(encoding="utf-8")) for p in sorted(Path(folder).glob("*.entry.json"))]}
 
 
 class Dsv41Engine(unittest.TestCase):
@@ -76,7 +81,7 @@ class Dsv41Engine(unittest.TestCase):
         (self.release / "dsv41").mkdir(parents=True)
         folder = build(self.root / f"pub-{version}", version, self.key, padding)
         feed_tool.pack_engine(folder, self.release / "dsv41", url_prefix="dsv41/")
-        feed_tool.build_feed(self.release, key=self.key, sequence=1, dsv41_dir=self.release / "dsv41")
+        feed_tool.build_feed(self.release, key=self.key, sequence=1, dsv41_member=_dsv41_member(self.release / "dsv41"))
 
     def install(self, lines=None):
         out = [] if lines is None else lines
@@ -121,7 +126,7 @@ class Dsv41Engine(unittest.TestCase):
         folder = build(self.root / "other", "0.1.50", self.key)
         (self.release / "dsv41").mkdir()
         feed_tool.pack_engine(folder, self.release / "dsv41", url_prefix="dsv41/")
-        feed_tool.build_feed(self.release, key=self.key, sequence=2, dsv41_dir=self.release / "dsv41")
+        feed_tool.build_feed(self.release, key=self.key, sequence=2, dsv41_member=_dsv41_member(self.release / "dsv41"))
         lines = []
         self.assertIsNone(self.install(lines))
         self.assertIn("could not be fetched", " ".join(lines))
@@ -282,7 +287,7 @@ class HipCards(unittest.TestCase):
     def publish(self):
         (self.release / "dsv41").mkdir(parents=True)
         feed_tool.pack_engine(self.package(), self.release / "dsv41", url_prefix="dsv41/")
-        feed_tool.build_feed(self.release, key=self.key, sequence=1, dsv41_dir=self.release / "dsv41")
+        feed_tool.build_feed(self.release, key=self.key, sequence=1, dsv41_member=_dsv41_member(self.release / "dsv41"))
 
     def install(self, gfx, lines):
         return dsv41_engine.install(self.root / "data" / "engine-dsv41", self.server.url + "/strata-feed.json", hardware=self.hw(gfx), emit=lines.append)
@@ -356,7 +361,7 @@ class HipTwoFamilies(HipCards):
         (self.release / "dsv41").mkdir(parents=True)
         for variant, archs in (("rx9070", ("gfx1200", "gfx1201")), ("rx7900", ("gfx1100", "gfx1101", "gfx1102"))):
             feed_tool.pack_engine(self.package_of(variant, archs), self.release / "dsv41", url_prefix="dsv41/")
-        feed_tool.build_feed(self.release, key=self.key, sequence=1, dsv41_dir=self.release / "dsv41")
+        feed_tool.build_feed(self.release, key=self.key, sequence=1, dsv41_member=_dsv41_member(self.release / "dsv41"))
 
     def test_each_card_gets_the_package_of_its_family(self):
         self.publish_both()

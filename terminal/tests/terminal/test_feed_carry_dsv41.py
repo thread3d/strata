@@ -1,6 +1,6 @@
 """build-feed --carry-dsv41 (owner 11-11, "Keep frozen"): the last feed's DeepSeek engine packages go into the new feed as they were, with each
 package URL made absolute to the release that holds the archive, so Strata 0.2.13 and earlier keep their DeepSeek engine; this Strata never
-reads the member.  No network: the reader path an older Control takes is the entry schema (feed._engine_package, unchanged since 0.2.7) and
+reads the member again (the DeepSeek engine is back).  No network: the reader path an older Control takes is the entry schema (feed._engine_package, unchanged since 0.2.7) and
 the reference resolver (transfer.resolve_ref), both run on the carried entry here."""
 from __future__ import annotations
 
@@ -93,8 +93,9 @@ class OlderControlReadsIt(unittest.TestCase):
         self.assertTrue(transfer.resolve_ref(base, "strata-dsv41-0.1.59-linux-x86_64-cuda-cuda13.tar.gz").startswith(
             "https://github.com/Niko1221/Strata/releases/latest/download/"))
 
-    def test_this_control_ignores_the_member(self):
-        self.assertFalse(hasattr(feedmod.Feed, "dsv41"))
+    def test_this_control_reads_the_member(self):
+        # the restoration offers strata-dsv41 again, so the feed's frozen member is parsed into Feed.dsv41
+        self.assertTrue(hasattr(feedmod.Feed, "dsv41"))
 
 
 if __name__ == "__main__":

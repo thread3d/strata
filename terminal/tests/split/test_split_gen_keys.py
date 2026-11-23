@@ -23,7 +23,8 @@ REFUSED = {"logprobs", "allowed", "logit_bias"}
 # says "hold" (a --batch engine: "holdb" too), which is the single-card engine (src/program/generate.cpp prints "READY <ctx> stop hold holdb");
 # the split engine says "READY <ctx> stop" (sfnx.cpp), so it is never sent it, and the server also refuses it for a split engine by name
 # (Service._run).  Sent to a split engine anyway, parse_gen would end the request with "GEN: unknown key ...".
-OTHER_ENGINES = {"marks", "tail", "shared", "prefill", "rid", "hold"}
+# image: Hy4-Flash only (serve/hy4_kind.py): `image=<path>`, sent only when strata_hy4_images is set, i.e. to the strata-hy4 engine
+OTHER_ENGINES = {"marks", "tail", "shared", "prefill", "rid", "hold", "image"}
 
 
 def server_keys() -> set[str]:

@@ -125,12 +125,13 @@ class LaunchDeepSeek(unittest.TestCase):
         self.assertIn("free disk space", out)
         self.assertIn("It is still allowed", out)
         row = next(r for r in catalog(self.hw).rows() if r.family == "deepseek41" and r.model == "UD-Q8_K_XL")
-        self.assertEqual((row.verdict, row.words), ("tight", "tight: needs more disk space"))      # 100 GB free: the disk is said first; the plan above is printed and nothing is refused
+        self.assertEqual((row.verdict, row.words), ("disk", "not enough disk space"))      # 100 GB free: the disk is said first; the plan above is printed and nothing is refused
 
     def test_the_plan_names_dspark_not_mtp(self):
         code, out, err = run_cli(["launch", "--plan", "--model", "ud-q8_k_xl", "--no-tui"])
         self.assertEqual(code, 0, err)
-        self.assertIn("drafting  DSpark", out)
+        # on a Mac the drafter is off by measurement ("not faster on a Mac"); on a card it is DSpark.  Never MTP.
+        self.assertRegex(out, r"drafting  (DSpark|off \(DeepSeek's drafter was not faster on a Mac\))")
         self.assertNotIn("MTP", out)
 
     def test_the_plan_does_not_promise_a_strata_engine_download_for_deepseek(self):

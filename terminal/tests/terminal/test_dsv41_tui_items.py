@@ -333,7 +333,7 @@ class OwnFilesNeedNoDisk(unittest.TestCase):
             def computer(self):
                 return mock.MagicMock(raw={"ram_gb": 125.0})
 
-            def rows(self, hw):
+            def rows(self, hw, own=None):
                 return [row]
 
             def own_files_verdict(self, hw, model):
