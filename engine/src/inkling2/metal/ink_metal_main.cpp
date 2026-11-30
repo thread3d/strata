@@ -132,8 +132,11 @@ static bool run_greedy_decode(
     std::string& err,
     int tree_budget = 0,
     std::function<void(int32_t)> on_token = {},
-    std::function<void(int, int, double)> on_prefill = {}) {
-    r.reset_slot(slot);
+    std::function<void(int, int, double)> on_prefill = {},
+    int resume_from = 0) {
+    // Resuming a served conversation: the K/V and the shortconv histories are already this sequence's,
+    // so clearing them would throw away exactly what makes the next pass cheap.
+    if (resume_from <= 0) r.reset_slot(slot);
     out_ids.clear();
     // every finished token goes through here, so a served request can stream it at once (the server's
     // silence watchdog kills an engine that says nothing for engine_silence_s, and TTFT is measured here)
@@ -146,7 +149,8 @@ static bool run_greedy_decode(
     const int chunk = std::min(r.max_batch, 2048);
     int32_t next_tok = 0;
     double tp0 = mtl::now_s();
-    for (int p0 = 0; p0 < P; p0 += chunk) {
+    const int p_start = std::max(0, std::min(resume_from, P - 1));
+    for (int p0 = p_start; p0 < P; p0 += chunk) {
         const int cm = std::min(chunk, P - p0);
         InkBatchStep st;
         st.M = cm;
@@ -522,6 +526,13 @@ int main(int argc, char** argv) {
     if (do_serve) {
         std::printf("READY %d\n", max_ctx);
         std::fflush(stdout);
+        // Prefix reuse across requests: the ids whose K/V slot 0 currently holds - the prompt plus every
+        // generated token except the last (that one was produced but never fed). Server.py re-sends the
+        // whole transcript for its second pass, so without this each pass re-prefills it at ~5 tok/s.
+        std::vector<int32_t> kv_ids;
+        bool kv_valid = false;
+        const char* pr_env = std::getenv("STRATA_INK_PREFIX_REUSE");
+        const bool prefix_reuse = pr_env != nullptr && std::atoi(pr_env) != 0;   // opt-in: =1 enables
         std::string line;
         while (std::getline(std::cin, line)) {
             if (line.rfind("GEN ", 0) != 0) {
@@ -553,6 +564,18 @@ int main(int argc, char** argv) {
                 std::fflush(stdout);
                 continue;
             }
+            int reuse = 0;
+            if (prefix_reuse && kv_valid) {
+                const size_t n = std::min(kv_ids.size(), ids.size());
+                while (reuse < (int) n && ids[reuse] == kv_ids[reuse]) ++reuse;
+                // always feed the last prompt token: its logits are what the first reply token means
+                if (reuse >= (int) ids.size()) reuse = (int) ids.size() - 1;
+                // a resume point outside the KV the slot really has is not a resume
+                if (reuse > runner.max_ctx - 2) reuse = 0;
+            }
+            if (std::getenv("STRATA_INK_SERVE_TRACE"))
+                std::fprintf(stderr, "[ink_serve] prefix reuse %d of %zu prompt tokens (%zu held)\n",
+                             reuse, ids.size(), kv_ids.size());
             std::vector<int32_t> out;
             double pms = 0.0, dms = 0.0;
             int acc = 0, off = 0;
@@ -565,11 +588,16 @@ int main(int argc, char** argv) {
                 std::fflush(stdout);
             };
             if (!run_greedy_decode(runner, 0, ids, max_new, runner.use_dspark, out, pms, dms, acc, off, derr,
-                                   0, emit_tok, emit_pf)) {
+                                   0, emit_tok, emit_pf, reuse)) {
+                kv_valid = false;   // a failed request leaves the slot in an unknown state
                 std::printf("ERR %s\n", derr.c_str());
                 std::fflush(stdout);
                 continue;
             }
+            // what the slot holds now: the prompt, plus every generated token but the last
+            kv_ids = ids;
+            if (out.size() > 1) kv_ids.insert(kv_ids.end(), out.begin(), out.end() - 1);
+            kv_valid = !out.empty();
             std::printf("DONE %d %d %.3f %.3f %s %d %d 0\n", (int) out.size(), (int) ids.size(), pms, dms,
                         out.empty() ? "error" : "length", acc, off);
             std::fflush(stdout);
