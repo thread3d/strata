@@ -57,9 +57,35 @@ protocol's 16K prompts:
 
 `terminal/strata_cli/bench_standard.py:48` sets `REQUEST_TIMEOUT_S = 1800.0`, and `--request-timeout`
 is refused for the standard suite ("the protocol fixes the workload"). The prefill rate **decays with
-context** (9.6 → 8.6 → 7.3 tok/s) because attention grows with the sequence, so a 13,775-token prompt
-needs ~1,840 s of prefill plus ~365 s of decode. The three 16K cases and the two 13.8K sanity cases
-therefore fail by timeout; everything at 4K and below passes.
+context** (9.6 → 8.6 → 7.3 tok/s) because attention grows with the sequence. The three 16K cases and
+the two 13.8K sanity cases therefore fail by timeout; everything at 4K and below passes.
+
+### Correction (2026-11-30): the 16K timings above were measured on a 4096-token KV
+
+The numbers in that table came from a build whose working-set clamp silently reduced the context to
+4096 (`Tight Unified WorkingSet ... clamping ctx 20480 -> 4096`), because the clamp counted the
+mmap'd 9.75 GiB of model sections - host RAM read over PCIe - as GPU working-set bytes. `READY 20480`
+still printed 20480, so the suite believed the context. Those 16K/13.8K runs therefore read KV out of
+range rather than over 13,775 positions; **treat the 1,894.5 s and 7.27 tok/s figures as invalid**
+(the 4K and short cases fit inside 4096 and are unaffected). Fixed in `6e418682e`: the runner subtracts
+the mapped size, so a requested context is honoured.
+
+Measured again at the real context (2026-11-30, `51ed6e0b0`, engine 0.1.67, same 13,775-token prompt,
+8 generated tokens, `STRATA_METAL_CB_TIMEOUT_MS=1800000` in force):
+
+| chunk | prefill for 13,775 tokens | rate | decode |
+|---|---|---|---|
+| 8 (mv kernels, shipped default) | **2,778.0 s** | 4.96 tok/s | 1.36 tok/s |
+| 32 (matrix-free tiled GEMM) | **1,904.2 s** | 7.23 tok/s | 1.35 tok/s |
+
+So the honest prefill is **47 % worse** than the table claimed, the tiled GEMM buys **1.46x** (not the
+8x that the dense-weight analysis suggested - prefill is MoE-bound, and expert traffic scales with
+tokens, so only the dense share shrinks), and **the 16K case still cannot fit**: its prefill alone
+(1,904 s) is past the 1,800 s request budget, before the ~376 s of 512-token decode. Fitting would
+need prefill at or below ~1,420 s, i.e. a further **1.33x** on top of the GEMM, which only an
+expert-traffic change (VRAM expert cache off `vram_load_order`, or a batched MoE that reads each
+expert once per chunk) can deliver. The 4K case fits comfortably (397 s measured, and less again with
+the GEMM).
 
 **Why prefill is slow, measured not guessed.** `STRATA_INK_FMT_HIST=1` (added to
 `ink_metal_common.h`) prints the trunk make-up: `fmt101 (F32) 500 tensors/0.14 GiB, fmt100 (Q8ROW)
