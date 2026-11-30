@@ -36,6 +36,40 @@
 #include <thread>
 #include <unordered_map>
 
+// Every command-buffer wait in this file goes through here.  The plain wait has no deadline, so a
+// stalled GPU command buffer parks the engine at 0% CPU until somebody kills it (macpro51,
+// 2026-11-27: the server's "wrapping up the thinking" continuation).  STRATA_METAL_CB_TIMEOUT_MS
+// makes a stall fatal instead, so the server restarts the engine and the request fails visibly.
+// Unset or 0 keeps the old behaviour: spin briefly (the thread wake of waitUntilCompleted costs
+// ~1 ms, and a decode token waits ~100 times), then block.  DS4_NO_SPIN / DS4_SPIN_US still apply.
+static void wait_cb(id<MTLCommandBuffer> cb) {
+    static const bool no_spin = std::getenv("DS4_NO_SPIN") != nullptr;
+    static const double budget = std::getenv("DS4_SPIN_US") ? std::atof(std::getenv("DS4_SPIN_US")) * 1e-6 : 20e-3;
+    static const double cap = std::getenv("STRATA_METAL_CB_TIMEOUT_MS")
+                            ? std::atof(std::getenv("STRATA_METAL_CB_TIMEOUT_MS")) * 1e-3 : 0.0;
+    const auto t0 = std::chrono::steady_clock::now();
+    if (!no_spin) {
+        while (cb.status < MTLCommandBufferStatusCompleted) {
+            if (std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count() > budget) break;
+        }
+    }
+    if (cb.status >= MTLCommandBufferStatusCompleted) return;   // Completed, or Error (the caller checks)
+    if (cap <= 0.0) { [cb waitUntilCompleted]; return; }
+    for (;;) {
+        if (cb.status >= MTLCommandBufferStatusCompleted) return;
+        const double waited = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+        if (waited >= cap) {
+            std::fprintf(stderr,
+                         "strata metal: command buffer still not complete after %.1f s - the GPU is not "
+                         "answering (STRATA_METAL_CB_TIMEOUT_MS=%.0f ms); exiting so the server can "
+                         "restart the engine\n", waited, cap * 1e3);
+            std::fflush(stderr);
+            std::_Exit(3);
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    }
+}
+
 namespace mtl {
 
 // Host-time counters for the dispatch path (printed by ds4_report_counts at exit).
@@ -96,7 +130,7 @@ kernel void simd_width(device uint* out [[buffer(0)]], uint w [[threads_per_simd
     [enc dispatchThreads:MTLSizeMake(64, 1, 1) threadsPerThreadgroup:MTLSizeMake(64, 1, 1)];
     [enc endEncoding];
     [cb commit];
-    [cb waitUntilCompleted];
+    wait_cb(cb);
     const int w = (int) *(uint32_t*) [out contents];
     return w > 0 ? w : 32;
 }
@@ -260,7 +294,7 @@ struct Context::Impl {
                     [en dispatchThreadgroups:MTLSizeMake(1, 1, 1) threadsPerThreadgroup:MTLSizeMake(1, 1, 1)];
                     [en endEncoding];
                     [cb commit];   // (not a real command buffer: last_commit is not moved)
-                    [cb waitUntilCompleted];
+                    wait_cb(cb);
                 }
             }
         });
@@ -478,7 +512,7 @@ kernel void busy_spin(device volatile atomic_uint* flag [[buffer(0)]], constant 
         }
         if (!g_busy.ok || g_busy.running) return;
         g_busy.running = true;
-        if (g_busy.last != nil) [g_busy.last waitUntilCompleted];   // (the previous spin has left)
+        if (g_busy.last != nil) wait_cb(g_busy.last);   // (the previous spin has left)
         *(volatile uint32_t*) [g_busy.flag contents] = 0;
         uint32_t cap = std::getenv("DS4_BUSY_CAP") ? (uint32_t) std::atoi(std::getenv("DS4_BUSY_CAP")) : 20000u;   // ~ tens of ms at most
         // the spin's width: one 256-thread threadgroup leaves most of the GPU idle and the clock drops anyway; DS4_BUSY_W
@@ -715,7 +749,7 @@ kernel void ka_spin(device atomic_uint* c [[buffer(0)]], constant uint& n [[buff
                     [enc dispatchThreads:MTLSizeMake(256, 1, 1) threadsPerThreadgroup:MTLSizeMake(256, 1, 1)];
                     [enc endEncoding];
                     [cb commit];
-                    [cb waitUntilCompleted];
+                    wait_cb(cb);
                 }
             }
         }
@@ -933,7 +967,7 @@ Buffer Context::alloc(size_t bytes, const void* src) {
                 [enc copyFromBuffer:staging sourceOffset:0 toBuffer:b destinationOffset:0 size:bytes];
                 [enc endEncoding];
                 [cb commit];
-                [cb waitUntilCompleted];
+                wait_cb(cb);
                 if (cb.status != MTLCommandBufferStatusCompleted) {
                     std::fprintf(stderr, "mtl: alloc blit failed: %s\n", [[cb.error localizedDescription] UTF8String]);
                     vm_deallocate(mach_task_self(), (vm_address_t)host_mem, size_aligned);
@@ -1006,7 +1040,7 @@ void Context::blit_copy(Buffer& dst, const Buffer& src) {
         [enc copyFromBuffer:sb sourceOffset:0 toBuffer:db destinationOffset:0 size:src.bytes];
         [enc endEncoding];
         [cb commit];
-        [cb waitUntilCompleted];
+        wait_cb(cb);
         if (cb.status != MTLCommandBufferStatusCompleted) {
             std::fprintf(stderr, "mtl: blit_copy failed: %s\n", [[cb.error localizedDescription] UTF8String]);
             std::exit(5);
@@ -1034,7 +1068,7 @@ bool Context::read_back(const Buffer& b, void* dst, size_t off, size_t bytes) {
         [enc copyFromBuffer:(__bridge id<MTLBuffer>) b.handle sourceOffset:off toBuffer:staging destinationOffset:0 size:bytes];
         [enc endEncoding];
         [cb commit];
-        [cb waitUntilCompleted];
+        wait_cb(cb);
         if (cb.status != MTLCommandBufferStatusCompleted) {
             std::fprintf(stderr, "mtl: read_back blit failed: %s\n", [[cb.error localizedDescription] UTF8String]);
             return false;
@@ -1064,7 +1098,7 @@ bool Context::stage_write(const Buffer& b, const void* src, size_t off, size_t b
         [enc copyFromBuffer:staging sourceOffset:0 toBuffer:(__bridge id<MTLBuffer>) b.handle destinationOffset:off size:bytes];
         [enc endEncoding];
         [cb commit];
-        [cb waitUntilCompleted];
+        wait_cb(cb);
         if (cb.status != MTLCommandBufferStatusCompleted) {
             std::fprintf(stderr, "mtl: stage_write blit failed: %s\n", [[cb.error localizedDescription] UTF8String]);
             return false;
@@ -1518,7 +1552,7 @@ static void wait_spin(id<MTLCommandBuffer> cb) {
             if (std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count() > budget) break;
         }
     }
-    if (cb.status < MTLCommandBufferStatusCompleted) [cb waitUntilCompleted];
+    if (cb.status < MTLCommandBufferStatusCompleted) wait_cb(cb);
 }
 
 void* Context::mark() {
@@ -1672,7 +1706,7 @@ double Context::run(const std::vector<Dispatch>& ds, int reps, bool concurrent, 
         [enc endEncoding];
         [cb commit];
         impl_->touch();
-        [cb waitUntilCompleted];
+        wait_cb(cb);
         if (cb.status != MTLCommandBufferStatusCompleted) {
             std::fprintf(stderr, "mtl: command buffer failed: %s\n", [[cb.error localizedDescription] UTF8String]);
             std::exit(5);
@@ -1701,7 +1735,7 @@ double Context::run_graph(const std::vector<Dispatch>& ds, size_t count, bool se
             while (cb.status < MTLCommandBufferStatusCompleted &&
                    std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count() < 20e-3) {}
         }
-        if (cb.status < MTLCommandBufferStatusCompleted) [cb waitUntilCompleted];
+        if (cb.status < MTLCommandBufferStatusCompleted) wait_cb(cb);
         if (cb.status != MTLCommandBufferStatusCompleted) {
             std::fprintf(stderr, "mtl: command buffer failed: %s\n", [[cb.error localizedDescription] UTF8String]);
             std::exit(5);
@@ -1730,7 +1764,7 @@ double Context::wait_async(void* token) {
     if (token == nullptr) return 0.0;
     @autoreleasepool {
         id<MTLCommandBuffer> cb = (__bridge_transfer id<MTLCommandBuffer>) token;
-        if (cb.status < MTLCommandBufferStatusCompleted) [cb waitUntilCompleted];
+        if (cb.status < MTLCommandBufferStatusCompleted) wait_cb(cb);
         if (cb.status != MTLCommandBufferStatusCompleted) {
             std::fprintf(stderr, "mtl: command buffer failed: %s\n", [[cb.error localizedDescription] UTF8String]);
             std::exit(5);
@@ -1772,7 +1806,7 @@ double Context::run_graph_seg(const std::vector<Dispatch>& ds, const std::vector
             ev.signaledValue = base + 2 * s + 2;
         }
         impl_->ev_v = base + 2 * cuts.size() + 2;
-        [cb waitUntilCompleted];
+        wait_cb(cb);
         if (cb.status != MTLCommandBufferStatusCompleted) {
             std::fprintf(stderr, "mtl: command buffer failed: %s\n", [[cb.error localizedDescription] UTF8String]);
             std::exit(5);
@@ -1792,7 +1826,7 @@ double Context::run_wall(const std::vector<Dispatch>& ds, int reps, double* gpu_
             [enc endEncoding];
             [cb commit];
             impl_->touch();
-            [cb waitUntilCompleted];
+            wait_cb(cb);
             gpu += cb.GPUEndTime - cb.GPUStartTime;
         }
     }
@@ -1848,7 +1882,7 @@ double Context::run_icb(const std::vector<Dispatch>& ds, int reps, bool barrier_
         [enc endEncoding];
         [cb commit];
         impl_->touch();
-        [cb waitUntilCompleted];
+        wait_cb(cb);
         if (cb.status != MTLCommandBufferStatusCompleted) {
             std::fprintf(stderr, "mtl: icb command buffer failed: %s\n", [[cb.error localizedDescription] UTF8String]);
             std::exit(5);
