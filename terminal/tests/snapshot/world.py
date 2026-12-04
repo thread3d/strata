@@ -67,7 +67,7 @@ class World:
         self.mtp = self.data / "mtp" / "rt"
         self.gguf_dir = self.models / mset.model
         self.exe = self.engine_dir / ("strata-dsv41" if mset.multi_file else "strata")
-        self.tag = (("deepseek-v4.1-flash-" if mset.multi_file else {"qwen": "", "unsloth": "unsloth-"}[mset.family]) + mset.model).lower()
+        self.tag = (("deepseek-v4.1-flash-" if mset.multi_file else {"qwen": "", "unsloth": "unsloth-", "ling-3.2-air": "ling-3.2-air-"}[mset.family]) + mset.model).lower()
         self.config_path = self.install / f"strata-{self.tag}.json"
         self.env = {
             "HOME": str(self.home), "USERPROFILE": str(self.home),
@@ -118,6 +118,11 @@ class World:
         that start from a saved model all start from this same file.  Differences between entry points are therefore never caused by it."""
         m, s = self.machine, self.mset
         ctx = context_for(m, s)
+        if s.family == "ling-3.2-air":                          # what setup.py install_ling32_air writes: the model by --model, the context by --ctx, the sidecar by a key of its own
+            return {"exe": str(self.exe), "arch": "ling32", "args": ["--model", str(self.gguf_dir / s.shards[0]), "--ctx", str(ctx), "--vision", str(self.gguf_dir / s.shards[1]),
+                                                                          "--graph"],
+                    "cwd": str(ROOT), "tokenizer": str(self.pack / "tokenizer"), "model_name": s.model_name, "log": str(self.install / f"strata-{self.tag}.log"), "lib_dirs": [],
+                    "port": 8080, "drafting": "off", "thinking": "off", "ling32_mtp": str(self.gguf_dir / s.shards[2]), **({"backend": m.backend} if m.backend != "cuda" else {})}
         if s.multi_file:
             args = ["--pack", str(self.pack), "--max-context", str(ctx), "--eos", "1", "--vision", "on",
                     "--dspark", "none" if m.os == "macos" else "auto"]

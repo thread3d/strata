@@ -32,7 +32,7 @@ class Tables(unittest.TestCase):
     def test_the_other_cards_are_unchanged(self):
         self.assertEqual(model_card_sampling("qwen4exp", True), {"temperature": 1.0, "top_p": 0.95, "top_k": 20})
         self.assertEqual(model_card_sampling("hy4flash", True), {"temperature": 0.9, "top_p": 1.0})
-        self.assertEqual(sorted(MODEL_CARD_SAMPLING), ["deepseek41", "hy4flash", "inkling2", "inkling2_loop", "inkling2_loop_text", "qwen35moe", "qwen4exp"])   # deepseek41: this branch keeps the DeepSeek-V4.1 card (serve/server.py)
+        self.assertEqual(sorted(MODEL_CARD_SAMPLING), ["deepseek41", "hy4flash", "inkling2", "inkling2_loop", "inkling2_loop_text", "ling32", "qwen35moe", "qwen4exp"])   # deepseek41: this branch keeps the DeepSeek-V4.1 card (serve/server.py); ling32: Ling-3.2-Air's card
 
 
 class Recording(MockEngine):
