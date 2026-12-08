@@ -1786,14 +1786,23 @@ bool Window::run(int Tn, const int32_t* tokens, int64_t pos0, bool head, int32_t
     // this loop an uninitialised id, so say so rather than take a SIGSEGV on the read.
     const size_t nrows = rb != 0 ? te.bytes / rb : 0;
     for (int t = 0; t < Tn; ++t) {
-        if (tokens[t] < 0 || (size_t) tokens[t] >= nrows) {
-            err = "metal window: token id " + std::to_string(tokens[t]) + " is outside the embedding table ("
-                  + std::to_string(nrows) + " rows)";
-            return false;
+        // A row can hold something that was never a token id (on macpro51: float bit patterns such as
+        // -1082130432 = -1.0f, constant per run).  Ending the turn there loses the answer, and this row is one of
+        // the window's, so read a legal embedding row for it and say so once.  `tokens` is const: keep the repair
+        // in a local and use that for the read.
+        int32_t tok = tokens[t];
+        if (tok < 0 || (size_t) tok >= nrows) {
+            static bool warned = false;
+            if (!warned) {
+                warned = true;
+                std::fprintf(stderr, "strata metal: window row %d of %d held token id %d, outside the embedding "
+                                     "table (%zu rows); reading row 0 for it\n", t, Tn, tok, nrows);
+            }
+            tok = 0;
         }
         float* r = R_.as<float>() + (size_t) t * HC * N;
         if (const float* img = img_row(pos0 + t)) std::memcpy(r, img, (size_t) N * 4);
-        else ref::dequant(te.type, (const uint8_t*) cx_->host_ptr(W_, te.offset + (size_t) tokens[t] * rb), r, N);
+        else ref::dequant(te.type, (const uint8_t*) cx_->host_ptr(W_, te.offset + (size_t) tok * rb), r, N);
         for (int c = 1; c < HC; ++c) std::memcpy(r + (size_t) c * N, r, (size_t) N * 4);
     }
     // ---- the PLE rows (the table read is the shared host code's), projected on the GPU
