@@ -992,6 +992,11 @@ class StrataEngine:
                 self.max_context = int(f[1])
                 self.can_stop = "stop" in f[2:]
                 self.can_hold = "hold" in f[2:]
+                # macpro51: the Metal engine advertises hold in READY, but a held pass ends after one token here, so
+                # the thinking budget cut the answer short instead of streaming it.  STRATA_NO_HOLD=1 makes serve
+                # count the reasoning itself (the "when it can" branch) and let the thinking tokens through.
+                if os.environ.get("STRATA_NO_HOLD") == "1":
+                    self.can_hold = False
                 self.can_hold_batch = "holdb" in f[2:]
                 break
         loading.set()
