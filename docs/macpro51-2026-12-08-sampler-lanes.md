@@ -92,7 +92,32 @@ sunlight more strongly than longer (red) wavelengths—a phenomenon called Rayle
 * The GPU-wedging `--dn-prep` note and the `--ff 512 --embd 2048` width rule for `expert_parity` are
   unrelated and still stand.
 
+## In the app (verified end to end)
+
+Driven through `Strata.app`'s own UI (`127.0.0.1:47831`), Qwen4 `UD-IQ1_M`, the app's stock request
+(`temperature=0.6 top_p=0.95 top_k=40 penalty_repeat=1.05 penalty_last_n=64`):
+
+    Thought for 1m 33s
+    The sky appears blue because molecules in the atmosphere scatter shorter-wavelength light (blue)
+    more than longer-wavelength light (red), a phenomenon called Rayleigh scattering, directing that
+    scattered blue light toward your eyes from all directions.
+    97 tokens · 0.6 tok/s · 2m 55s
+
+Screenshots: `docs/qwen4-answer-2026-12-08.png` (the app's own window) and `docs/qwen4-answer-ui.png`
+(the same UI rendered in Chrome).  Note that closing the browser tab mid-stream cancels the request
+(the server sees STOP), which is why earlier attempts looked like a 19-token failure.
+
+## The sampler's own tests pass
+
+    ./sample_parity        argmax parity, 20 windows with planted ties and the #879 sentinel rows: 0 wrong  PASS
+    ./sample_chain_parity  greedy flag == argmax over 12 windows with planted ties: 0 wrong
+                           sampled chain vs CPU reference: 1800 rows, 0 mismatches
+                           chi-square over 38 kept candidates (39 bins): 41.1 against a limit of 64.2
+                           sampler chain parity: PASS
+
+Neither binary is registered in `ctest -N` on this build, so the suite would not have caught this.
+
 ## Not run
 
-The CUDA / HIP path (untouched, and `STRATA_SIMD_WIDTH` 32 selects the same built-ins), and `ctest`
-after the patch.
+The CUDA / HIP path (untouched, and `STRATA_SIMD_WIDTH` 32 selects the same built-ins), and the full
+`ctest` run after the patch.
