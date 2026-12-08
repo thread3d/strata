@@ -1241,7 +1241,13 @@ class Strata:
 
     # ---- what is installed
     def configs(self) -> list[Path]:
-        return sorted((p for p in self.root.glob("strata-*.json") if not p.name.endswith(".shared-settings.json")),
+        folder = self.root
+        # A source checkout keeps its run configs where the app writes them (the host's STRATA_INSTALL_DIR); the root
+        # here is the code folder, which the server has already checked for setup.py and serve/server.py.
+        _home = os.environ.get("STRATA_INSTALL_DIR")
+        if _home:
+            folder = Path(_home).expanduser()
+        return sorted((p for p in folder.glob("strata-*.json") if not p.name.endswith(".shared-settings.json")),
                       key=lambda p: p.stat().st_mtime, reverse=True)   # #346: the Chat settings file is no config
 
     @staticmethod

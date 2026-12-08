@@ -331,7 +331,12 @@ export function createNativeControl({directory,requests=()=>[],changed=()=>{},sp
   const portEnv={...(configuredPort?{STRATA_MODEL_PORT:String(configuredPort)}:{}),...(configuredPort!==8080?{STRATA_NO_DEFAULT_PORT:'1'}:{})};
   const modelsDir=currentModelsFolder();
   const modelsEnv=modelsDir?{STRATA_MODELS_DIR:modelsDir}:{};
-  const baseEnv=packaged?installerEnvironment(control.control,{installDir:folder,modelPort:configuredPort}):{...process.env,PYTHONUNBUFFERED:'1',PYTHONUTF8:'1',PYTHONIOENCODING:'utf-8',...portEnv};
+  /* Source mode: setup.py's home() is $STRATA_INSTALL_DIR or the repo's terminal/ folder.  Without it every model
+     config, pack and log an install writes lands in the checkout instead of the folder the app reports as its data
+     folder (~/Documents/Strata, the parent of the models folder).  The packaged app passes --root instead. */
+  const installFolder=(()=>{try{const f=nativeDataDirectory(preferences.downloadDirectory??modelsDir??null);if(f)return f;}catch{}return join(process.env.HOME||"","Documents","Strata");})();
+  const installEnv=packaged?{}:{STRATA_INSTALL_DIR:installFolder};
+  const baseEnv=packaged?installerEnvironment(control.control,{installDir:folder,modelPort:configuredPort}):{...process.env,PYTHONUNBUFFERED:'1',PYTHONUTF8:'1',PYTHONIOENCODING:'utf-8',...portEnv,...installEnv};
   const client=child=spawnProcess(py0.command,[...py0.args,script,...(packaged?['--root',folder,'--src',control.control.dir]:[])],{cwd:packaged?control.control.dir:folder,windowsHide:true,stdio:['pipe','pipe','pipe'],env:{...baseEnv,...modelsEnv}});
   client.stdout.on('data',chunk=>{if(child!==client)return;buffer+=chunk.toString();let end;while((end=buffer.indexOf('\n'))>=0){const line=buffer.slice(0,end);buffer=buffer.slice(end+1);let message;try{message=JSON.parse(line);}catch{continue;}const p=pending.get(message.id);if(p){clearTimeout(p.alarm);pending.delete(message.id);if(pending.size===0)touchMcpIdle();message.error?p.reject(new Error(message.error.message)):p.resolve(message.result);}}});
   child.stderr.on('data',chunk=>append('control',chunk.toString()));

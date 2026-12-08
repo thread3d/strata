@@ -107,7 +107,11 @@ def strata_folder() -> Path:
 # package and no engine and compiles nothing: it downloads the model files, prepares them with the bundled tools and
 # writes a run config whose engine is "component:strata-engine". Outside that mode home() is ROOT and nothing changes.
 CONTROL = os.environ.get("STRATA_CONTROL_INSTALL") == "1"
-_CONTROL_HOME = Path(os.environ["STRATA_INSTALL_DIR"]).resolve() if CONTROL and os.environ.get("STRATA_INSTALL_DIR") else None
+# Where an install writes is STRATA_INSTALL_DIR on its own: the app sets it beside STRATA_CONTROL_INSTALL for its bundled
+# Control, and the host sets it alone in a source checkout, to the folder it reports as the data folder.  Coupling the two
+# sent a checkout's run configs into terminal/ while the app listed ~/Documents/Strata and found no models there.
+_HOME_DIR = os.environ.get("STRATA_INSTALL_DIR")
+_CONTROL_HOME = Path(_HOME_DIR).resolve() if _HOME_DIR else None
 
 
 def home() -> Path:
