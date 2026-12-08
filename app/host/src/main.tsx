@@ -1,3 +1,5 @@
+// First: the builtins Big Sur's WKWebView lacks (Object.hasOwn, structuredClone, randomUUID).
+import './polyfills';
 import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
 import './styles/kit/tokens.css';

@@ -34,7 +34,9 @@ export default defineConfig({
     },
   },
   build: {
-    target: 'es2022',
+    // Big Sur's WKWebView is older than its Safari app: ES2022 syntax and the 15.4 builtins are not there.
+    // esbuild lowers the syntax; src/polyfills.ts supplies the builtins.
+    target: ['safari14'],
     outDir: 'dist',
     sourcemap: process.env.STRATA_SOURCEMAP === '1',
     rollupOptions: {
