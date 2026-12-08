@@ -536,7 +536,9 @@ DEFAULT_CONTEXT = 131072     # --max-context when the arguments name none (the 1
 #: model families (strata launch --family) the drafter was trained for and measured on: Qwen3.8-Flash-Next, its Gyro build and Unsloth's quantizations of the same weights
 #: (UD-IQ4_XS, UD-Q4_K_XL...; DFlash2 numbers measured on UD-Q4_K_XL on Strix, R9700 and M5 Max). Not Swift (UkisAI's fine-tune), Coder (ISTA-DASLab's coding version) or NVFP4:
 #: no DFlash2 acceptance numbers for them, they start the MTP.
-SUPPORTED_FAMILIES = ("qwen", "gyro", "unsloth")
+SUPPORTED_FAMILIES = ("qwen", "gyro", "unsloth", "qwen4-35b-a3b")
+#: "qwen4-35b-a3b" is the family Qwen4 run configs name (is_qwen4_model); the catalog calls the same
+#: model qwen/unsloth.  Both gates must accept it, or the drafter falls back to an MTP this model has not got.
 #: The model_name setup.py (and metal/setup_mac.py) write: f"{family name}-{model.lower()}": qwen3.8-flash-next-iq3_s, qwen3.8-flash-next-gyro-gyro-s,
 #: qwen3.8-flash-next-unsloth-ud-q4_k_xl. (Coder is qwen3.8-flash-next-coder-iq1_m, NVFP4 qwen3.8-flash-next-nvfp4-nvfp4: neither matches.) Mirrored in
 #: app/host/server/native-settings.mjs; tests/drafting.test.mjs keeps the two the same.
@@ -969,6 +971,27 @@ def qwen4_cuda_arch_ok(backend: str | None, archs: Any = None) -> bool:
         return True
     sm = qwen4_sm_number(archs)
     return sm is not None and sm >= 75
+
+
+def engine_has_qwen4_draft_tap(exe: str | os.PathLike[str] | None) -> bool:
+    """Does the engine binary carry Qwen4's tap wiring (`--draft-tap`)?  The Metal engine does, while the
+    CUDA-only "512-wide GEMM tiles" DF2P geometry marker is absent from a 64-lane/scalar build."""
+    if not exe:
+        return True
+    text = str(exe)
+    try:
+        from strata_control import engine_component as ec
+        if ec.is_reference(text):
+            resolved = ec.resolve_reference(text)
+            if resolved is None:
+                return True
+            path = Path(resolved)
+        else:
+            path = Path(text)
+        with open(path, "rb") as handle, mmap.mmap(handle.fileno(), 0, access=mmap.ACCESS_READ) as data:
+            return data.find(_MARK_DRAFT_TAP) >= 0
+    except (OSError, ValueError):
+        return True
 
 
 def engine_reads_qwen4_dflash2(exe: str | os.PathLike[str] | None, *, strata_tier: bool = False,
@@ -2016,8 +2039,14 @@ def choice_of(mode: Any, *, model_name: str | None = None, family: str | None = 
         if asked != "dflash2":
             return "off" if asked == "auto" and qwen4_auto_plain(backend, model_name, vram_mib) else "mtp"
         tier = is_qwen4_strata_tier(model_name, args=args, backend=backend)
-        return "dflash2" if (ENGINE_SERVES_DFLASH2 and qwen4_cuda_arch_ok(backend, archs)
-                             and engine_reads_qwen4_dflash2(engine, strata_tier=tier)) else "mtp"
+        # This branch's Metal engine carries DFlash2 (df2_* kernels, --draft dflash2 --draft-model; measured
+        # accepting 0.36-0.51 of its drafts on an RX 580), which qwen4_cuda_arch_ok() denies for every non-CUDA
+        # backend because the released engines do not have it.  The binary check decides for metal.
+        metal = str(backend or "").strip().lower() == "metal"
+        metal_with_df2 = metal and engine_has_qwen4_draft_tap(engine)
+        reads_df2 = engine_reads_qwen4_dflash2(engine, strata_tier=tier)
+        return "dflash2" if (ENGINE_SERVES_DFLASH2 and ((qwen4_cuda_arch_ok(backend, archs) and reads_df2)
+                                                         or metal_with_df2)) else "mtp"
     if asked == "auto" and intel_plain(backend, model_name):
         return "off"                                          # Intel Arc IQ2_XS / IQ3_S: the plain decode that was gated (INTEL_PLAIN_BY_DEFAULT)
     if asked == "auto" and str(backend or "").strip().lower() != "metal" and (canonical_pack(args) if canonical is None else canonical):
