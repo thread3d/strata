@@ -6695,7 +6695,8 @@ class Service:
                     # the engine stops at the budget itself (HOLD_KEY), when it can and </think> is one token: a --batch engine
                     # only when its slots say they hold too (READY holdb)
                     hold_end = None
-                    if (budget and getattr(self.engine, "can_hold", False) is True
+                    if (budget and os.environ.get("STRATA_NO_HOLD") != "1"  # macpro51: a held pass degrades the turn here
+                            and getattr(self.engine, "can_hold", False) is True
                             and (not getattr(self.engine, "batch", 0) or getattr(self.engine, "can_hold_batch", False) is True)
                             and getattr(self.engine, "split_engine", False) is not True
                             and getattr(self.engine, "hy4_engine", False) is not True):   # (the split & Hy4 parsers refuse hold=)
