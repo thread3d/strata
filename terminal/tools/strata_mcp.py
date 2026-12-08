@@ -1826,7 +1826,11 @@ class Strata:
         mf = self.mac()
         info = mf.mac_info() if mf else {"chip": platform.processor() or "Apple silicon", "ram_gb": hw.get("ram_gb") or 0.0,
                                          "macos": platform.mac_ver()[0], "arm64": platform.machine() == "arm64", "clt": "x"}
-        problems = mf.mac_problems(info, need_compiler=False) if mf else []
+        # unsupported_ok: this branch's Metal engine is built for Intel Macs and macOS 11 (64-lane simdgroups, no
+        # MetalPerformancePrimitives, no MTLResidencySet), and it runs here.  The released engine's two refusals (Apple
+        # Silicon, macOS 15) describe an engine that is not the one serving, so the row reports the machine as usable;
+        # the engine's own start check stays the backstop.  setup.py's installer gate keeps refusing (it cannot build it).
+        problems = mf.mac_problems(info, need_compiler=False, unsupported_ok=True) if mf else []
         ram = round(float(info.get("ram_gb") or hw.get("ram_gb") or 0.0), 1)
         hw["ram_gb"] = ram
         hw["cpu"] = {"name": info["chip"], "cores": os.cpu_count(), "avx2": None, "avx512": None}
