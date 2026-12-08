@@ -1290,7 +1290,8 @@ class Strata:
             missing.append(hy4_flash_shard)
         own_usage = (usage or self.disk_usage())["models"].get(tag) or {"gb": 0.0, "bytes": 0, "shared_bytes": 0}
         plan = self.removal_plan(path)
-        return {"model": tag, "config": path.name, "model_name": cfg.get("model_name"),
+        return {"model": tag, "config": path.name, "configPath": str(path),
+                "model_name": cfg.get("model_name"),
                 "context": (lambda c: int(c) if str(c or "").isdigit() else None)(val("--max-context") or (val("--context") if cfg.get("arch") == "hy4-flash" else None) or (val("--ctx") if cfg.get("arch") in ("ling32", "qwen4exp_q4_lite") else None)),
                 "kv": val("--kv") or (cfg.get("kv") if cfg.get("arch") == "hy4-flash" else None), "images": ("gpu" if vis.get("gpu") else "cpu") if isinstance(vis, dict)
                 else ("gpu" if hy4_flash_shard else "on" if val("--vision") else "off"),
