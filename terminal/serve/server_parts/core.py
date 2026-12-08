@@ -29,9 +29,18 @@ class Detokenizer:
 
     def push(self, t: int) -> str:
         if self.inc is not None:
-            return self.inc.decode(self.tok.token_bytes(t))
+            try:
+                return self.inc.decode(self.tok.token_bytes(t))
+            except (IndexError, KeyError):
+                # not a token (an out-of-vocabulary id from the engine's stream): there is no text to show, and
+                # failing the whole request here would cost the answer - skip this one and carry on.
+                return ""
         self.ids.append(t)
-        text = self.tok.decode(self.ids)
+        try:
+            text = self.tok.decode(self.ids)
+        except (IndexError, KeyError):
+            self.ids.pop()
+            return ""
         if text.endswith("�"):
             return ""
         delta, self.sent = text[self.sent:], len(text)
