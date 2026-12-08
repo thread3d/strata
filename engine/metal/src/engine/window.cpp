@@ -3950,6 +3950,12 @@ bool Window::sample_run(int row0, int n, const strata::kernels::SamplerParams& s
     a.pres = sp.penalty_present;
     a.seed_lo = (uint32_t) sp.seed; a.seed_hi = (uint32_t) (sp.seed >> 32);
     a.ctr_lo = (uint32_t) sp.counter; a.ctr_hi = (uint32_t) (sp.counter >> 32);
+    if (std::getenv("STRATA_METAL_SAMPLE_ARGS") != nullptr)
+        std::fprintf(stderr, "SAMPLE_DBG row0=%d n=%d greedy_sp=%d temp=%.3f k=%u top_p=%.3f min_p=%.3f "
+                             "pen_n=%u hist_len=%u rep=%.3f freq=%.3f pres=%.3f flags=%u hl=%d hist=%s\n",
+                     row0, Tn, (int) sp.greedy, (double) sp.temperature, a.k, (double) a.top_p, (double) a.min_p,
+                     a.pen_n, a.hist_len, (double) a.rep, (double) a.freq, (double) a.pres, a.flags, hl,
+                     hist_in != nullptr ? "set" : "null");
     mtl::Dispatch d1, d2;
     d1.p = P(lsmp_, "samp_part", {}, "samp_part");
     const size_t cand_off = 4 * (size_t) row0 * PARTS * 64;
@@ -3960,6 +3966,8 @@ bool Window::sample_run(int row0, int n, const strata::kernels::SamplerParams& s
     d2.grid[0] = (uint32_t) Tn; d2.tg[0] = 256;
     const double t0 = now_ms();
     cx_->run_graph({d1, d2});
+    if (std::getenv("STRATA_METAL_SAMPLE_ARGS") != nullptr)
+        std::fprintf(stderr, "SAMPLE_DBG picked=%d\n", (int) tokout_.as<int32_t>()[row0]);
     ++samp_windows_;
     static const bool st = std::getenv("STRATA_METAL_SAMPLE_STATS") != nullptr;
     if (st && samp_windows_ % 200 == 0)

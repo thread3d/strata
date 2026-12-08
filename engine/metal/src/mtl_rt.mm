@@ -757,6 +757,12 @@ static inline float max32(float v) {
     for (ushort o = 16; o > 0; o >>= 1) v = max(v, simd_shuffle_xor(v, o));
     return v;
 }
+template <typename T>
+static inline T min32(T v) {
+    if (STRATA_SIMD_WIDTH == 32) return simd_min(v);
+    for (ushort o = 16; o > 0; o >>= 1) v = min(v, simd_shuffle_xor(v, o));
+    return v;
+}
 // The exclusive prefix sum over the thread's 32-lane group (lane: lane32(tid, lane_)).  simd_prefix_exclusive_sum scans the
 // whole hardware group, so on a 64-lane GPU the second logical group would start from the first one's total; a
 // Hillis-Steele scan over the low lane bits gives each group its own.

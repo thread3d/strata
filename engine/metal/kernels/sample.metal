@@ -95,7 +95,9 @@ static inline float philox_u(ulong seed, ulong ctr) {
 kernel void samp_part(device const float* logits [[buffer(0)]], device const float* bias [[buffer(1)]], device const int* hist [[buffer(2)]],
                       device float* cv [[buffer(3)]], device int* ci [[buffer(4)]], constant SampArgs& a [[buffer(5)]],
                       uint3 tg [[threadgroup_position_in_grid]], ushort tid [[thread_index_in_threadgroup]],
-                      ushort sg [[simdgroup_index_in_threadgroup]], ushort lane [[thread_index_in_simdgroup]]) {
+                      ushort sg_ [[simdgroup_index_in_threadgroup]], ushort lane_ [[thread_index_in_simdgroup]]) {
+    const ushort sg = sg32(tid, sg_), lane = lane32(tid, lane_);   // the tile's own 32-lane group (the runtime's prologue)
+
     threadgroup float sv[4096];
     threadgroup float rv[8];
     threadgroup int ri[8];
@@ -145,8 +147,10 @@ kernel void samp_part(device const float* logits [[buffer(0)]], device const flo
 
 kernel void samp_pick(device const float* cv [[buffer(0)]], device const int* ci [[buffer(1)]], device int* out [[buffer(2)]],
                       constant SampArgs& a [[buffer(3)]], uint3 tg [[threadgroup_position_in_grid]],
-                      ushort tid [[thread_index_in_threadgroup]], ushort sg [[simdgroup_index_in_threadgroup]],
-                      ushort lane [[thread_index_in_simdgroup]]) {
+                      ushort tid [[thread_index_in_threadgroup]], ushort sg_ [[simdgroup_index_in_threadgroup]],
+                      ushort lane_ [[thread_index_in_simdgroup]]) {
+    const ushort sg = sg32(tid, sg_), lane = lane32(tid, lane_);   // the tile's own 32-lane group (the runtime's prologue)
+
     threadgroup float cvs[4096];
     threadgroup float rv[8];
     threadgroup int ri[8];
@@ -166,7 +170,7 @@ kernel void samp_pick(device const float* cv [[buffer(0)]], device const int* ci
         int mn = 0x7fffffff;
         if (bv > -INFINITY)
             for (uint i = tid; i < n; i += 256) if (cvs[i] == bv) mn = min(mn, cid[i]);
-        mn = simd_min(mn);
+        mn = min32(mn);   // the 32-lane group's, not the hardware (64-lane) group's
         threadgroup_barrier(mem_flags::mem_threadgroup);
         if (lane == 0) ri[sg] = mn;
         threadgroup_barrier(mem_flags::mem_threadgroup);
