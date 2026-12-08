@@ -26,14 +26,32 @@ size_t native_expert_i8_scratch_bytes(int64_t cap_entries, int64_t cap_groups, i
     return hqb + (size_t) (cap_groups + 1) * sizeof(int32_t);
 }
 void native_expert_i8_quantize(const float*, int64_t, int64_t, void*, void*) {
-    strata::metal_engine::missing("strata::kernels::native_expert_i8_quantize");
+    ::strata::metal_engine::missing("strata::kernels::native_expert_i8_quantize");
 }
 bool native_expert_i8_put_record(void*, const void*, size_t, void*) {
-    strata::metal_engine::missing("strata::kernels::native_expert_i8_put_record");
+    ::strata::metal_engine::missing("strata::kernels::native_expert_i8_put_record");
     return false;
 }
 void native_expert_i8(const NativeExpertLayout&, const unsigned long long*, const int32_t*, const int32_t*, const int32_t*, const int32_t*, int64_t, int64_t,
                       const void*, void*, float*, void*) {
-    strata::metal_engine::missing("strata::kernels::native_expert_i8");
+    ::strata::metal_engine::missing("strata::kernels::native_expert_i8");
 }
+
 }  // namespace strata::kernels
+
+// src/kernels/cpu/kq_avx512.cpp - the RDNA23 (AMD Ryzen AI) CPU expert rows.  An x86_64 Metal build has no AVX-512 file
+// of its own (the CUDA/HIP and SYCL backends add it with the ISA flags), and the shared prefill's RDNA23 route is never
+// taken here (the prompt chunks are window.cpp, see stubs_df2.cpp); these exist so the shared host files link on
+// x86_64 - main's Metal build is arm64, where prefill.cpp compiles the call out.  A call stops the engine with the name,
+// like every other absent backend.
+namespace strata::kernels::cpu {
+#if defined(__x86_64__) || defined(_M_X64)
+void i8_cpu_avx512_quantize(const float*, void*, int) {
+    ::strata::metal_engine::missing("strata::kernels::cpu::i8_cpu_avx512_quantize");
+}
+void i8_cpu_avx512_expert(int, int, int, int, const unsigned char*, size_t, size_t, size_t, size_t, const void* const*, int,
+                          float* const*) {
+    ::strata::metal_engine::missing("strata::kernels::cpu::i8_cpu_avx512_expert");
+}
+#endif
+}  // namespace strata::kernels::cpu
