@@ -6,7 +6,8 @@ merge (`4c5b58da3`, tag `working4`) had left the branch at "behind 0" against th
 main had moved 2445 commits since.  This page records the second merge, its resolutions, the three build
 fixes an x86_64 Big Sur Metal build needs, and what was verified.
 
-Merge commit: *(recorded below once pushed)*.  Branch tip after the merge: see `git log --oneline -1`.
+Merge commit **`65ccf7efd`**, pushed as `f5fe4b7c4..65ccf7efd`; the branch is **behind 0 / ahead 2446**
+of `origin/main` afterwards.
 
 ## Divergence
 
