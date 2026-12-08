@@ -881,11 +881,19 @@ bool Window::df2_draft(int n_new, int64_t pos0, int32_t anchor, int32_t* drafts,
     Df2& d = *df2_;
     if (!d.bound) { err = "dflash2: not bound"; return false; }
     if (n_new < 1 || n_new > DF2_ROWS) { err = "dflash2: draft rows out of range"; return false; }
-    if (anchor < 0 || (int64_t) anchor >= n_vocab_) {   // the anchor is an embedding row: a token id outside the vocabulary would read past the table
-        char b[128];
-        std::snprintf(b, sizeof b, "dflash2: the anchor token %d is outside the vocabulary (%lld rows)", anchor, (long long) n_vocab_);
-        err = b;
-        return false;
+    if (anchor < 0 || (int64_t) anchor >= n_vocab_) {
+        // The anchor is an embedding row, so an id outside the vocabulary would read past the table.  It is not
+        // worth ending the turn over: a draft is a proposal the window verifies, so drafting from row 0 wastes a
+        // round at worst, while refusing loses the answer (observed on macpro51: the serve loop handed a float's
+        // bit pattern, e.g. -1082130432 = -1.0f).  Clamp and say so once.
+        static bool warned = false;
+        if (!warned) {
+            warned = true;
+            std::fprintf(stderr, "strata metal: dflash2: the anchor token %d is outside the vocabulary (%lld rows); "
+                                 "drafting from row 0 for this round (the window verifies every proposal)\n",
+                         anchor, (long long) n_vocab_);
+        }
+        anchor = 0;
     }
     const double t0 = now_ms();
     const int64_t s = pos0 + n_new;

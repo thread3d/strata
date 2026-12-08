@@ -24230,7 +24230,16 @@ int main(int argc, char** argv) {
                 int32_t dd[strata::core::Dflash2Drafter::kDrafts];
                 float pp[strata::core::Dflash2Drafter::kDrafts];
                 const float* tp = df2_win_taps(a_ + 1, err);
-                if (tp == nullptr || !df2.draft(tp, a_ + 1, p, outv[(size_t) a_], dd, pp, err)) return false;
+                // The anchor is the token at this position: `window` holds the ids fed to the window, `outv` the rows
+                // it produced.  An outv row can be one the verifier did not write this round (stale memory reads back
+                // as a float's bit pattern), and the drafter takes the anchor as an embedding row.
+                int32_t anchor = (a_ >= 0 && (size_t) a_ < window.size()) ? window[(size_t) a_] : 0;
+                if (anchor < 0) {
+                    anchor = (a_ > 0 && (size_t) (a_ - 1) < outv.size()) ? outv[(size_t) (a_ - 1)] : 0;
+                }
+                if (!window.empty() && (a_ < 0 || (size_t) a_ >= window.size())) anchor = window[0];
+                if (anchor < 0) anchor = 0;
+                if (tp == nullptr || !df2.draft(tp, a_ + 1, p, anchor, dd, pp, err)) return false;
                 for (size_t i = 0; i < drafts.size() && i < (size_t) strata::core::Dflash2Drafter::kDrafts; ++i) { drafts[i] = dd[i]; dprob[i] = pp[i]; }
                 if (ss.ple.ready() && ss.ple.table != nullptr) {   // the PLE rows of the next window's tokens, read ahead (as the MTP's draft does)
                     int n_pf = 0;
