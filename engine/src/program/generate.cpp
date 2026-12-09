@@ -13153,7 +13153,7 @@ int main(int argc, char** argv) {
         return false;
     };
     if (o.serve) {
-        if (o.spec < 2 || o.prefill_chunk <= 0 ||
+        if (o.spec < 1 || o.prefill_chunk <= 0 ||   // T = 1: serve decodes a row at a time, no drafter needed
             (graph_hits && (thits.d_res == nullptr || host_res.empty()))) {
             std::fprintf(stderr, "strata serve: needs --spec T and --prefill CHUNK (and a fillable "
                                  "--expert-cache; the graphed hit path additionally needs --expert-profile P)\n");

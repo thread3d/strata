@@ -130,6 +130,12 @@ def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--gguf", required=True, help="the model's shard 1")
     ap.add_argument("--out", required=True)
+    ap.add_argument("--keep-mtp", action="store_true",
+                    help="keep the in-file MTP block (blk.<trunk>) and block_count, so the Metal window can draft from "
+                         "the model's own MTP layer (serve mode needs --spec T >= 2)")
+    ap.add_argument("--declare-mtp", action="store_true",
+                    help="keep nextn_predict_layers in the trunk header although blk.<trunk> is cut: the Metal window "
+                         "reads the drafter from --mtp DIR and its serve gate only looks at this number")
     ap.add_argument("--iq1s-as-iq1m", action="store_true",
                     help="write IQ1_S routed-expert tensors as IQ1_M with the same values (for engine builds without IQ1_S expert kernels)")
     a = ap.parse_args()
@@ -143,6 +149,9 @@ def main() -> int:
     p = "qwen4exp."
     block_count = int(meta[p + "block_count"])
     n_mtp = int(meta.get(p + "nextn_predict_layers", 0) or 0)
+    n_mtp_declared = n_mtp
+    if a.keep_mtp:
+        n_mtp = 0            # cut nothing: blk.<trunk> stays and block_count keeps its value
     trunk = block_count - n_mtp
     if n_mtp <= 0:
         print("the file has no in-file MTP block (block_count %d); nothing to cut" % block_count)
@@ -163,7 +172,9 @@ def main() -> int:
         if key == p + "block_count":
             val = trunk
         elif key == p + "nextn_predict_layers":
-            continue
+            if not (a.declare_mtp or a.keep_mtp):
+                continue
+            val = n_mtp_declared
         elif key in (p + "attention.compress_ratios", p + "attention.recurrent_layers"):
             val = list(val)[:trunk]
         w.add_key_value(key, val, vtype, subtype)
