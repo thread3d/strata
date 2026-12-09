@@ -496,10 +496,12 @@ private:
     int lsx_ = -1;
     int lmm_ = -1;   // q4m_mm.metal (the prompt chunk's .strata expert GEMMs), compiled with sk_codes.metal and q4m_moe.metal
     mtl::Buffer sx4_, sxd_, sxr_, sgu_, sxp_xr_, sxp_gu_, sxp_act_, sxp_ye_, sxp_g_, sxg_;   // sxp_*: the prompt chunk's scratch
+    std::vector<mtl::Buffer> sxv_;   // sx4_'s wrap chunks, one buffer each (a GPU-side expert offset cannot cross one)
     int sxp_rows_ = 0;
     void* sx_map_ = nullptr;
     size_t sx_len_ = 0;
-    bool sx_open(const std::string& path, int layers, mtl::Buffer& b4, mtl::Buffer& bd, void*& map, size_t& len, std::string& err);
+    bool sx_open(const std::string& path, int layers, mtl::Buffer& b4, mtl::Buffer& bd, void*& map, size_t& len, std::string& err,
+                 std::vector<mtl::Buffer>* views = nullptr);
     bool mtp_sx_ = false;   // the draft layer's routed experts from MTP.strata
     mtl::Buffer sxm4_, sxmd_;
     void* sxm_map_ = nullptr;
@@ -773,7 +775,8 @@ long repack_pid_running(const std::string& model_file) {
 static constexpr int NEXP_SX = 256;   // routed experts per layer of Qwen4-35B-A3B
 // The routed experts of a Qwen4 .strata file: the header's section table (no zstd: the manifest is not needed), the expert directory
 // (Section 3, 32-byte entries, [layer * n_expert + expert]) as the descriptor table of q4m_moe.metal, Section 4 mapped and wrapped.
-bool Window::sx_open(const std::string& path, int layers, mtl::Buffer& b4, mtl::Buffer& bd, void*& map, size_t& len, std::string& err) {
+bool Window::sx_open(const std::string& path, int layers, mtl::Buffer& b4, mtl::Buffer& bd, void*& map, size_t& len, std::string& err,
+                     std::vector<mtl::Buffer>* views) {
     struct SxDescH { uint64_t off; int32_t gu, dn, dn_off, body; };
     std::FILE* fp = std::fopen(path.c_str(), "rb");
     if (!fp) { err = "metal window: cannot open the .strata experts file " + path; return false; }
@@ -821,6 +824,21 @@ bool Window::sx_open(const std::string& path, int layers, mtl::Buffer& b4, mtl::
     }
     b4 = cx_->wrap(map, len, (size_t) 8 << 20);
     if (b4.handle == nullptr) { err = "metal window: cannot wrap the experts of " + path + " as a Metal buffer"; return false; }
+    if (views) {   // one view per wrap chunk (the expert offsets are GPU-side, so a dispatch can only see one chunk)
+        views->clear();
+        if (b4.chunks) {
+            const size_t maxlen = b4.stride + ((size_t) 8 << 20);   // the wrap's maxBufferLength and its 8 MiB overlap
+            for (size_t k = 0; k < b4.chunks->size(); ++k) {
+                mtl::Buffer v;
+                v.handle = (*b4.chunks)[k];
+                v.ptr = (uint8_t*) map + k * b4.stride;
+                v.bytes = std::min(maxlen, len - k * b4.stride);
+                views->push_back(v);
+            }
+        } else {
+            views->push_back(b4);
+        }
+    }
     bd = cx_->alloc(want * sizeof(SxDescH));
     std::memcpy(bd.ptr, d.data(), want * sizeof(SxDescH));
     std::fprintf(stderr, "strata metal: Qwen4 .strata experts from %s (%.2f GiB, %zu experts)\n", path.c_str(), len / 1073741824.0, want);
@@ -853,7 +871,7 @@ bool Window::init(const strata::core::ModelGeometry& g, strata::core::SessionSta
     cx_ = std::make_unique<mtl::Context>();
     if (const auto it = f_.meta_str.find("qwen4exp.strata_experts"); it != f_.meta_str.end()) {
         sx_on_ = true;
-        if (!sx_open(it->second, G_NL, sx4_, sxd_, sx_map_, sx_len_, err)) return false;
+        if (!sx_open(it->second, G_NL, sx4_, sxd_, sx_map_, sx_len_, err, &sxv_)) return false;
         if (const auto dr = f_.meta_str.find("qwen4exp.dense_rot"); dr != f_.meta_str.end() && dr->second == "1") {
             if (loop_adapter_wanted()) { err = "metal window: this GGUF keeps the dense weights in the .strata's rotated domain (qwen4exp.dense_rot); the Loop adapter reads the raw activations: convert with Q4S_ROT=0 for the Loop"; return false; }
             rot_ = true;
@@ -1527,8 +1545,29 @@ void Window::layer(std::vector<mtl::Dispatch>& ds, int l, int ntok, int64_t pos0
             push(ds, d);
         }
         gemv(ds, T(b + "ffn_down_shexp.weight"), XH_, ysh_, N, ntok);
-        struct SxArgs { int32_t layer_base, topk, n_embd, n_ff, n_tok, sxd; } sa{l * nexp_, TOPK, N, NFF, ntok, 1};
+        struct SxArgs { int32_t layer_base, topk, n_embd, n_ff, n_tok, sxd; uint64_t chunk_lo, chunk_hi; } sa{l * nexp_, TOPK, N, NFF, ntok, 1, 0, 0};
         const int P_ = ntok * TOPK;
+        // one dispatch per wrap chunk: the descriptor offset is added on the GPU, so a dispatch can only read
+        // experts that live inside the buffer it is bound to (the region is 8.59 GB, one MTLBuffer holds 3.758 GB)
+        const size_t sx_stride = sxv_.size() > 1 ? sx4_.stride : sx4_.bytes;
+        auto sx_dispatch = [&](const char* name, std::initializer_list<mtl::Arg> tail, uint32_t gx, uint32_t gy, uint32_t tg) {
+            for (size_t ci = 0; ci < sxv_.size(); ++ci) {
+                const uint64_t lo = (uint64_t) ci * sx_stride;
+                SxArgs sc = sa;
+                sc.chunk_lo = lo;
+                sc.chunk_hi = lo + (uint64_t) std::min<size_t>(sx_stride, (size_t) (sx4_.bytes - lo));
+                if (sc.chunk_hi <= sc.chunk_lo) continue;
+                mtl::Dispatch d;
+                d.p = P(lsx_, name, {}, name);
+                d.args.push_back(mtl::Arg::B(sxv_[ci]));
+                for (const auto& ar : tail) d.args.push_back(ar);
+                d.args.push_back(mtl::Arg::V(sc));
+                d.grid[0] = gx;
+                if (gy) d.grid[1] = gy;
+                d.tg[0] = tg;
+                push(ds, d);
+            }
+        };
         mtl::Dispatch fw;
         const int nn = N;
         fw.p = P(lsx_, "q4m_fwht128", {}, "q4m_fwht128");
@@ -1553,20 +1592,11 @@ void Window::layer(std::vector<mtl::Dispatch>& ds, int l, int ntok, int64_t pos0
             one("q4m_g_scatter", {mtl::Arg::B(ids_), mtl::Arg::B(sxg_), mtl::Arg::V(sa)}, (P_ + 255) / 256, 1, 256);
             one("q4m_moe_gu_t", {mtl::Arg::B(sx4_), mtl::Arg::B(sxd_), mtl::Arg::B(sxg_), mtl::Arg::B(xrb), mtl::Arg::B(sgu_), mtl::Arg::V(sa)}, (2 * NFF + 3) / 4, (uint32_t) nexp_, 128);
         } else {
-        mtl::Dispatch gu;
-        gu.p = P(lsx_, "q4m_moe_gu", {}, "q4m_moe_gu");
-        gu.args = {mtl::Arg::B(sx4_), mtl::Arg::B(sxd_), mtl::Arg::B(ids_), mtl::Arg::B(xrb), mtl::Arg::B(sgu_), mtl::Arg::V(sa)};
-        gu.grid[0] = (2 * NFF + 3) / 4;
-        gu.grid[1] = P_;
-        gu.tg[0] = 128;
-        push(ds, gu);
+        sx_dispatch("q4m_moe_gu", {mtl::Arg::B(sxd_), mtl::Arg::B(ids_), mtl::Arg::B(xrb), mtl::Arg::B(sgu_)},
+                    (2 * NFF + 3) / 4, P_, 128);
         }
-        mtl::Dispatch ac;
-        ac.p = P(lsx_, "q4m_moe_act", {}, "q4m_moe_act");
-        ac.args = {mtl::Arg::B(sx4_), mtl::Arg::B(sxd_), mtl::Arg::B(ids_), mtl::Arg::B(sgu_), mtl::Arg::B(h_), mtl::Arg::V(sa)};
-        ac.grid[0] = P_;
-        ac.tg[0] = 32 * (NFF / 128);
-        push(ds, ac);
+        sx_dispatch("q4m_moe_act", {mtl::Arg::B(sxd_), mtl::Arg::B(ids_), mtl::Arg::B(sgu_), mtl::Arg::B(h_)},
+                    P_, 0, 32 * (NFF / 128));
         if (sx_tiled) {
             auto one = [&](const char* name, std::initializer_list<mtl::Arg> args, uint32_t gx, uint32_t gy, uint32_t tg) {
                 mtl::Dispatch d;
@@ -1577,13 +1607,8 @@ void Window::layer(std::vector<mtl::Dispatch>& ds, int l, int ntok, int64_t pos0
             };
             one("q4m_moe_dn_t", {mtl::Arg::B(sx4_), mtl::Arg::B(sxd_), mtl::Arg::B(sxg_), mtl::Arg::B(h_), mtl::Arg::B(ye_), mtl::Arg::V(sa)}, (N + 3) / 4, (uint32_t) nexp_, 128);
         } else {
-        mtl::Dispatch dn;
-        dn.p = P(lsx_, "q4m_moe_dn", {}, "q4m_moe_dn");
-        dn.args = {mtl::Arg::B(sx4_), mtl::Arg::B(sxd_), mtl::Arg::B(ids_), mtl::Arg::B(h_), mtl::Arg::B(ye_), mtl::Arg::V(sa)};
-        dn.grid[0] = (N + 3) / 4;
-        dn.grid[1] = P_;
-        dn.tg[0] = 128;
-        push(ds, dn);
+        sx_dispatch("q4m_moe_dn", {mtl::Arg::B(sxd_), mtl::Arg::B(ids_), mtl::Arg::B(h_), mtl::Arg::B(ye_)},
+                    (N + 3) / 4, P_, 128);
         }
         mtl::Dispatch cb;
         cb.p = P(lsx_, "q4m_combine", {}, "q4m_combine");

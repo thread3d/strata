@@ -16,28 +16,66 @@ void Window::nanscan(const std::vector<mtl::Dispatch>& ds, int Tn, const int32_t
     gs.push_back(ds.size());
     auto bad = [&](const mtl::Buffer& b, size_t nfl) {
         size_t n = 0;
-        const float* p = b.as<float>();
-        for (size_t i = 0; i < nfl; ++i) if (!std::isfinite(p[i])) ++n;
+        if (!b.device_only) {   // shared storage: ptr is the CPU address
+            const float* p = b.as<float>();
+            for (size_t i = 0; i < nfl; ++i) if (!std::isfinite(p[i])) ++n;
+            return n;
+        }
+        // Private storage (this card's alloc()): ptr is a sentinel handle, so bring the bytes back first
+        std::vector<float> host(nfl, 0.0f);
+        if (!cx_->read_back(b, host.data(), 0, nfl * sizeof(float))) return (size_t) 0;
+        for (size_t i = 0; i < nfl; ++i) if (!std::isfinite(host[i])) ++n;
         return n;
+    };
+    // Private storage (this card's alloc()) has no CPU address: clear it through a staging write
+    auto zero = [&](mtl::Buffer& b) {
+        if (!b.device_only) { std::memset(b.ptr, 0, b.bytes); return; }
+        const std::vector<uint8_t> z(std::min<size_t>(b.bytes, 65536), 0);
+        for (size_t off = 0; off < b.bytes; off += z.size())
+            (void) cx_->stage_write(b, z.data(), off, std::min(z.size(), b.bytes - off));
     };
     std::fprintf(stderr, "strata metal nanscan: T%d, %zu dispatches in %zu groups\n", Tn, ds.size(), gs.size() - 1);
     const gguf::Tensor& te = T("token_embd.weight");
     const size_t rb = ref::row_bytes(te.type, N);
     for (size_t j = 1; j < gs.size(); ++j) {
-        std::memset(bo_.ptr, 0, bo_.bytes);
-        std::memset(xn_.ptr, 0, xn_.bytes);
-        for (const mtl::Buffer* zb : {&XA_.b, &qkvL_, &zL_, &alL_, &beL_, &XY_.b, &XF_.b, &logits_, &yg_}) std::memset(zb->ptr, 0, zb->bytes);
+        zero(bo_);
+        zero(xn_);
+        // the routed-expert chain is cleared too, or a prefix that ends before its producer reads the previous
+        // window's values and every group after 0 looks non-finite
+        for (mtl::Buffer* zb : {&XA_.b, &qkvL_, &zL_, &alL_, &beL_, &XY_.b, &XF_.b, &logits_, &yg_, &ye_, &wts_, &ysh_, &sg_, &ids_, &h_, &sgu_}) zero(*zb);
         for (int t = 0; t < Tn; ++t) {
+            // a pick that came out as the sampler's no-candidate sentinel (or -1) has no embedding row:
+            // the window itself reads row 0 for it, so the scan must do the same or it walks off the mapping
+            const int64_t tk0 = tokens[t];
+            const size_t tk = (tk0 >= 0 && tk0 < n_vocab_) ? (size_t) tk0 : 0;
             float* r = R_.as<float>() + (size_t) t * HC * N;
-            ref::dequant(te.type, (const uint8_t*) W_.ptr + te.offset + (size_t) tokens[t] * rb, r, N);
+            ref::dequant(te.type, (const uint8_t*) W_.ptr + te.offset + tk * rb, r, N);
             for (int c = 1; c < HC; ++c) std::memcpy(r + (size_t) c * N, r, (size_t) N * 4);
         }
         cx_->run_graph(ds, gs[j]);
         const size_t nR = bad(R_, (size_t) Tn * HC * N), nB = bad(bo_, (size_t) Tn * N), nX = bad(xn_, (size_t) Tn * HC * N);
         const size_t nXA = bad(XA_.b, (size_t) Tn * N), nQ = bad(qkvL_, (size_t) Tn * G_CONV), nZ = bad(zL_, (size_t) Tn * G_ZV), nXY = bad(XY_.b, (size_t) Tn * G_ZV),
                      nXF = bad(XF_.b, (size_t) Tn * N), nL = bad(logits_, (size_t) Tn * 256);
-        if (nR + nB + nX + nXA + nQ + nZ + nXY + nXF + nL == 0) continue;
-        std::fprintf(stderr, "strata metal nanscan: non-finite counts: XA %zu qkv %zu z %zu XY %zu XF %zu router %zu\n", nXA, nQ, nZ, nXY, nXF, nL);
+        // the routed-expert chain of a Qwen4 .strata file: the router, the expert write (ye), the shared expert and the gather weight
+        const size_t nYe = bad(ye_, (size_t) Tn * TOPK * N), nW = bad(wts_, (size_t) Tn * TOPK), nYs = bad(ysh_, (size_t) Tn * N),
+                     nSg = bad(sg_, (size_t) Tn);
+        // the expert chain's own writes: gate/up (sgu), the activation (h), then the down (ye)
+        const size_t nSgu = bad(sgu_, (size_t) Tn * TOPK * 2 * NFF), nH = bad(h_, (size_t) Tn * TOPK * NFF);
+        if (nR + nB + nX + nXA + nQ + nZ + nXY + nXF + nL + nYe + nW + nYs + nSg + nSgu + nH == 0) continue;
+        std::fprintf(stderr, "strata metal nanscan: expert chain: sgu %zu act %zu ye %zu\n", nSgu, nH, nYe);
+        std::fprintf(stderr, "strata metal nanscan: non-finite counts: XA %zu qkv %zu z %zu XY %zu XF %zu router %zu ye %zu wts %zu ysh %zu sg %zu\n",
+                     nXA, nQ, nZ, nXY, nXF, nL, nYe, nW, nYs, nSg);
+        if (nYe) {   // which routed experts of this layer came out non-finite (id -> the pack's code bytes)
+            const int32_t* idh = ids_.as<int32_t>();
+            std::fprintf(stderr, "strata metal nanscan: expert picks:");
+            for (int pp = 0; pp < Tn * TOPK; ++pp) {
+                float v = 0.0f;
+                if (!ye_.device_only) v = ye_.as<float>()[(size_t) pp * N];
+                else (void) cx_->read_back(ye_, &v, (size_t) pp * N * 4, sizeof v);
+                std::fprintf(stderr, " p%d(id %d%s)", pp, idh[pp], std::isfinite(v) ? "" : ", NONFINITE");
+            }
+            std::fprintf(stderr, "\n");
+        }
         std::fprintf(stderr, "strata metal nanscan: first non-finite after group %zu (R %zu, bo %zu, xn %zu); its dispatches:\n", j - 1, nR, nB, nX);
         for (size_t i = gs[j - 1]; i < gs[j]; ++i) {
             std::string w;

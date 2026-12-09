@@ -6,7 +6,8 @@
 // One pair p = token * topk + slot per row of the grids; ids come from moe_route (the window's router), weights are applied by q4m_combine.
 
 struct SxDesc { ulong off; int gu_code; int dn_code; int dn_off; int body_bytes; };
-struct SxArgs { int layer_base; int topk; int n_embd; int n_ff; int n_tok; int sxd; };   // sxd: 1 = the expert body starts with fp16 S_xd[n_ff] (the trunk tiers), 0 = it does not (MTP.strata: W_gu at 0, no scaling)
+struct SxArgs { int layer_base; int topk; int n_embd; int n_ff; int n_tok; int sxd;   // sxd: 1 = the expert body starts with fp16 S_xd[n_ff] (the trunk tiers), 0 = it does not (MTP.strata: W_gu at 0, no scaling)
+                 ulong chunk_lo; ulong chunk_hi; };   // the expert-file window this dispatch's buffer holds (chunk_hi > chunk_lo: chunked wrap)
 
 // threadgroup table: [0, 512) the E8P magnitudes (8 bytes an entry, as two uints), [512, 768) the five trits of a byte as 2-bit fields (digit 0 lowest)
 constant int QM_TAB = 768;
@@ -183,10 +184,13 @@ kernel void q4m_moe_gu(device const uchar* sec4 [[buffer(0)]], device const SxDe
     const int p = int(gid.y), token = p / a.topk;
     const uint lane = tid & 31;
     const SxDesc d = desc[a.layer_base + ids[p]];
+    const bool chunked = a.chunk_hi > a.chunk_lo;
+    if (chunked && (d.off < a.chunk_lo || d.off >= a.chunk_hi)) return;   // this expert lives in another chunk's buffer
+    device const uchar* body = sec4 + (chunked ? d.off - a.chunk_lo : d.off);
     const int nsb = a.n_embd >> 8;
-    device const uchar* rowp = sec4 + d.off + (a.sxd ? (ulong)(2 * a.n_ff) : (ulong)0) + (ulong)row * nsb * sk_sb_rt(d.gu_code);
+    device const uchar* rowp = body + (a.sxd ? (ulong)(2 * a.n_ff) : (ulong)0) + (ulong)row * nsb * sk_sb_rt(d.gu_code);
     float acc = sk_dot_code(d.gu_code, rowp, nsb, xr + (ulong)token * a.n_embd, lane);
-    acc = simd_sum(acc);
+    acc = sum32(acc);   // 32-lane reduction (two logical groups share this card's 64-lane simdgroup)
     if (lane == 0) gu[(ulong)p * rows + row] = acc;
 }
 
@@ -195,7 +199,10 @@ kernel void q4m_moe_act(device const uchar* sec4 [[buffer(0)]], device const SxD
                         device const float* gu [[buffer(3)]], device float* act [[buffer(4)]], constant SxArgs& a [[buffer(5)]],
                         uint p [[threadgroup_position_in_grid]], uint tid [[thread_index_in_threadgroup]]) {
     const uint lane = tid & 31, b = tid >> 5;
-    device const half* sxd = (device const half*)(sec4 + desc[a.layer_base + ids[p]].off);
+    const SxDesc da = desc[a.layer_base + ids[p]];
+    const bool chunked_a = a.chunk_hi > a.chunk_lo;
+    if (chunked_a && (da.off < a.chunk_lo || da.off >= a.chunk_hi)) return;
+    device const half* sxd = (device const half*)(sec4 + (chunked_a ? da.off - a.chunk_lo : da.off));
     device const float* g = gu + (ulong)p * 2 * a.n_ff;
     float v[4];
 #pragma unroll
@@ -217,10 +224,13 @@ kernel void q4m_moe_dn(device const uchar* sec4 [[buffer(0)]], device const SxDe
     const int p = int(gid.y);
     const uint lane = tid & 31;
     const SxDesc d = desc[a.layer_base + ids[p]];
+    const bool chunked = a.chunk_hi > a.chunk_lo;
+    if (chunked && (d.off < a.chunk_lo || d.off >= a.chunk_hi)) return;   // this expert lives in another chunk's buffer
+    device const uchar* body = sec4 + (chunked ? d.off - a.chunk_lo : d.off);
     const int nsb = a.n_ff >> 8;
-    device const uchar* rowp = sec4 + d.off + (ulong)d.dn_off + (ulong)row * nsb * sk_sb_rt(d.dn_code);
+    device const uchar* rowp = body + (ulong)d.dn_off + (ulong)row * nsb * sk_sb_rt(d.dn_code);
     float acc = sk_dot_code(d.dn_code, rowp, nsb, act + (ulong)p * a.n_ff, lane);
-    acc = simd_sum(acc);
+    acc = sum32(acc);   // 32-lane reduction (two logical groups share this card's 64-lane simdgroup)
     if (lane == 0) ye[(ulong)p * a.n_embd + row] = acc;
 }
 
@@ -261,10 +271,11 @@ kernel void q4m_g_hist(device const int* ids [[buffer(0)]], device atomic_int* g
     atomic_fetch_add_explicit(&g[SXG_CNT + ids[p]], 1, memory_order_relaxed);
 }
 // exclusive scan of the 256 counts by one 256-thread group
-kernel void q4m_g_scan(device int* g [[buffer(0)]], uint tid [[thread_index_in_threadgroup]], ushort lane [[thread_index_in_simdgroup]], ushort sg [[simdgroup_index_in_threadgroup]]) {
+kernel void q4m_g_scan(device int* g [[buffer(0)]], uint tid [[thread_index_in_threadgroup]], ushort lane_ [[thread_index_in_simdgroup]], ushort sg_ [[simdgroup_index_in_threadgroup]]) {
     threadgroup int part[8];
+    const ushort lane = lane32(tid, lane_), sg = sg32(tid, sg_);   // the logical 32-lane group (64-lane cards)
     const int c = g[SXG_CNT + tid];
-    const int inc = simd_prefix_inclusive_sum(c);
+    const int inc = c + prefix_excl32(c, lane);
     if (lane == 31) part[sg] = inc;
     threadgroup_barrier(mem_flags::mem_threadgroup);
     int base = 0;
@@ -340,7 +351,7 @@ kernel void q4m_moe_gu_t(device const uchar* sec4 [[buffer(0)]], device const Sx
         sk_dot_g_code(d.gu_code, rowp, nsb, xr, a.n_embd, xi, lane, acc);
 #pragma unroll
         for (int i = 0; i < 8; ++i) {
-            const float v = simd_sum(acc[i]);
+            const float v = sum32(acc[i]);   // 32-lane reduction (64-lane simdgroup on this card)
             if (lane == 0 && pr[i] >= 0) gu[(ulong)pr[i] * rows + row] = v;
         }
     }
@@ -373,7 +384,7 @@ kernel void q4m_moe_dn_t(device const uchar* sec4 [[buffer(0)]], device const Sx
         sk_dot_g_code(d.dn_code, rowp, nsb, act, a.n_ff, xi, lane, acc);
 #pragma unroll
         for (int i = 0; i < 8; ++i) {
-            const float v = simd_sum(acc[i]);
+            const float v = sum32(acc[i]);   // 32-lane reduction (64-lane simdgroup on this card)
             if (lane == 0 && pr[i] >= 0) ye[(ulong)pr[i] * a.n_embd + row] = v;
         }
     }
