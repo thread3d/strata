@@ -952,6 +952,9 @@ bool Window::init(const strata::core::ModelGeometry& g, strata::core::SessionSta
     xn_ = A(4 * MAXT * HC * N); lo_ = A(4 * MAXT * LR); qkv_ = A(4 * MAXT * G_CONV); z_ = A(4 * MAXT * G_ZV);
     al_ = A(4 * MAXT * G_HV); be_ = A(4 * MAXT * G_HV); yg_ = A(4 * MAXT * G_ZV); logits_ = A(4 * MAXT * 512);
     ids_ = A(4 * MAXT * TOPK); wts_ = A(4 * MAXT * TOPK); plan_ = A(4 * P_INTS); h_ = A(4 * MAXT * TOPK * NFF);
+    // STRATA_SX_SPACER: put a gap between h_ and ye_ so an overrun of h_ (whose kernel writes up to its last element)
+    // lands in padding rather than corrupting ye_. Diagnostic for the trace in HANDOFF round 118-120.
+    if (std::getenv("STRATA_SX_SPACER") != nullptr) (void) A(4 * MAXT * TOPK * N);
     ye_ = A(4 * MAXT * TOPK * N); gsh_ = A(4 * MAXT * NFF); ush_ = A(4 * MAXT * NFF); ysh_ = A(4 * MAXT * N);
     // STRATA_STRATA_ZERO: define the .strata expert scratch before the window runs. The chain writes sgu_/h_/ye_ per
     // pair, and a slot the dispatches do not cover keeps whatever the buffer inherited - which changes with the arena
@@ -1564,6 +1567,15 @@ void Window::layer(std::vector<mtl::Dispatch>& ds, int l, int ntok, int64_t pos0
                 sc.chunk_lo = lo;
                 sc.chunk_hi = lo + (uint64_t) std::min<size_t>(sx_stride, (size_t) (sx4_.bytes - lo));
                 if (sc.chunk_hi <= sc.chunk_lo) continue;
+                if (std::getenv("STRATA_SX_GEOM") != nullptr) {
+                    static int printed = 0;
+                    if (printed < 12) {
+                        std::fprintf(stderr, "sxgeom: layer %d ci %zu view_bytes %zu chunk_lo %llu chunk_hi %llu stride %zu\n",
+                                     (int) l, ci, (size_t) sxv_[ci].bytes,
+                                     (unsigned long long) sc.chunk_lo, (unsigned long long) sc.chunk_hi, sx_stride);
+                        ++printed;
+                    }
+                }
                 mtl::Dispatch d;
                 d.p = P(lsx_, name, {}, name);
                 d.args.push_back(mtl::Arg::B(sxv_[ci]));
@@ -1602,7 +1614,10 @@ void Window::layer(std::vector<mtl::Dispatch>& ds, int l, int ntok, int64_t pos0
         if (std::getenv("STRATA_STRATA_ZERO") != nullptr) {
             for (auto [bufp, cnt] : {std::pair<const mtl::Buffer*, uint32_t>{&sgu_, (uint32_t) (ntok * TOPK * 2 * NFF)},
                                      {&h_, (uint32_t) (ntok * TOPK * NFF)},
-                                     {&ye_, (uint32_t) (ntok * TOPK * N)}}) {
+                                     {&ye_, (uint32_t) (ntok * TOPK * N)},
+                                     {&sxr_, (uint32_t) (ntok * N)},
+                                     {&XF_.b, (uint32_t) (4 * MAXT * N)},
+                                     {&R_, (uint32_t) (4 * MAXT * HC * N)}}) {
                 mtl::Dispatch fd;
                 fd.p = P(lsx_, "q4m_fill0", {}, "q4m_fill0");
                 fd.args = {mtl::Arg::B(*bufp), mtl::Arg::V(*reinterpret_cast<const uint32_t*>(&cnt))};

@@ -56,6 +56,26 @@ void Window::nanscan(const std::vector<mtl::Dispatch>& ds, int Tn, const int32_t
             for (int c = 1; c < HC; ++c) std::memcpy(r + (size_t) c * N, r, (size_t) N * 4);
         }
         cx_->run_graph(ds, gs[j]);
+        if (const char* tr = std::getenv("STRATA_EXPERT_TRACE")) {
+            static bool armed = false;
+            static size_t arm_at = 0;
+            static int written = 0;
+            const int want = std::atoi(tr);
+            if (!armed) {
+                float probe = 0.0f;
+                if (!ye_.device_only) probe = ye_.as<float>()[0];
+                else (void) cx_->read_back(ye_, &probe, 0, sizeof probe);
+                if (probe != 0.0f) { armed = true; arm_at = j; }
+            } else if (written < want && j > arm_at + 1) {
+                std::vector<float> hb((size_t) Tn * TOPK * N, 0.0f);
+                if (!ye_.device_only) std::memcpy(hb.data(), ye_.ptr, hb.size() * 4);
+                else (void) cx_->read_back(ye_, hb.data(), 0, hb.size() * 4);
+                char path[64];
+                std::snprintf(path, sizeof path, "/tmp/yeg%03zu.bin", j);
+                if (std::FILE* ff = std::fopen(path, "wb")) { std::fwrite(hb.data(), 4, hb.size(), ff); std::fclose(ff); }
+                ++written;
+            }
+        }
         if (std::getenv("STRATA_EXPERT_DUMP")) {
             float probe = 0.0f;
             if (!ye_.device_only) probe = ye_.as<float>()[0];
@@ -68,6 +88,12 @@ void Window::nanscan(const std::vector<mtl::Dispatch>& ds, int Tn, const int32_t
                     else (void) cx_->read_back(b, hb.data(), 0, n * sizeof(float));
                     if (std::FILE* ff = std::fopen(path, "wb")) { std::fwrite(hb.data(), sizeof(float), n, ff); std::fclose(ff); }
                 };
+                dumpf(sgu_, (size_t) Tn * TOPK * 2 * NFF, "/tmp/sgu.bin");
+                dumpf(ysh_, (size_t) Tn * N, "/tmp/ysh.bin");
+                dumpf(sg_, (size_t) Tn * 4, "/tmp/sg.bin");
+                dumpf(gsh_, (size_t) Tn * NFF, "/tmp/gsh.bin");
+                dumpf(ush_, (size_t) Tn * NFF, "/tmp/ush.bin");
+                dumpf(sxr_, (size_t) Tn * N, "/tmp/sxr.bin");
                 dumpf(ye_, (size_t) Tn * TOPK * N, "/tmp/ye.bin");
                 dumpf(h_, (size_t) Tn * TOPK * NFF, "/tmp/act.bin");
                 std::vector<int32_t> ids((size_t) Tn * TOPK, 0);
