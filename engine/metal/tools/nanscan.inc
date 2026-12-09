@@ -7,6 +7,9 @@
 // rows are written again before every prefix (the GPU rewrites R_ in place), so a stale value of the complete window is never read as this prefix's.
 // Found UD-Q8_K_XL's mixed-type hyper-connection bug (first non-finite after gr_up blk.0.hc_attn_up).
 void Window::nanscan(const std::vector<mtl::Dispatch>& ds, int Tn, const int32_t* tokens) {
+    bool dump_armed = false, dump_done = false;
+    size_t dump_arm_at = 0;
+    const size_t dump_delay = std::getenv("STRATA_EXPERT_DELAY") ? (size_t) std::atoi(std::getenv("STRATA_EXPERT_DELAY")) : 10u;
     std::map<const mtl::Pipeline*, std::string> pname;
     for (const auto& [k, v] : pcache_) pname[&v] = k.substr(0, k.find('#'));
     std::map<uint64_t, std::string> tname;
@@ -53,6 +56,27 @@ void Window::nanscan(const std::vector<mtl::Dispatch>& ds, int Tn, const int32_t
             for (int c = 1; c < HC; ++c) std::memcpy(r + (size_t) c * N, r, (size_t) N * 4);
         }
         cx_->run_graph(ds, gs[j]);
+        if (std::getenv("STRATA_EXPERT_DUMP")) {
+            float probe = 0.0f;
+            if (!ye_.device_only) probe = ye_.as<float>()[0];
+            else (void) cx_->read_back(ye_, &probe, 0, sizeof probe);
+            if (probe != 0.0f && !dump_armed) { dump_armed = true; dump_arm_at = j; }
+            if (dump_armed && !dump_done && j == dump_arm_at + (size_t) dump_delay) {
+                auto dumpf = [&](const mtl::Buffer& b, size_t n, const char* path) {
+                    std::vector<float> hb(n, 0.0f);
+                    if (!b.device_only) std::memcpy(hb.data(), b.ptr, n * sizeof(float));
+                    else (void) cx_->read_back(b, hb.data(), 0, n * sizeof(float));
+                    if (std::FILE* ff = std::fopen(path, "wb")) { std::fwrite(hb.data(), sizeof(float), n, ff); std::fclose(ff); }
+                };
+                dumpf(ye_, (size_t) Tn * TOPK * N, "/tmp/ye.bin");
+                dumpf(h_, (size_t) Tn * TOPK * NFF, "/tmp/act.bin");
+                std::vector<int32_t> ids((size_t) Tn * TOPK, 0);
+                std::memcpy(ids.data(), ids_.ptr, ids.size() * sizeof(int32_t));
+                if (std::FILE* ff = std::fopen("/tmp/ids.bin", "wb")) { std::fwrite(ids.data(), 4, ids.size(), ff); std::fclose(ff); }
+                dump_done = true;
+                std::fprintf(stderr, "nanscan: dumped ye/act/ids at group %zu (armed %zu)\n", j, dump_arm_at);
+            }
+        }
         const size_t nR = bad(R_, (size_t) Tn * HC * N), nB = bad(bo_, (size_t) Tn * N), nX = bad(xn_, (size_t) Tn * HC * N);
         const size_t nXA = bad(XA_.b, (size_t) Tn * N), nQ = bad(qkvL_, (size_t) Tn * G_CONV), nZ = bad(zL_, (size_t) Tn * G_ZV), nXY = bad(XY_.b, (size_t) Tn * G_ZV),
                      nXF = bad(XF_.b, (size_t) Tn * N), nL = bad(logits_, (size_t) Tn * 256);
