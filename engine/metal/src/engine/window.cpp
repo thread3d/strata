@@ -1163,6 +1163,11 @@ bool Window::init(const strata::core::ModelGeometry& g, strata::core::SessionSta
         }
     }
     ple_on_ = ss.ple.ready() && f_.find("blk.1.ple_key.weight") != nullptr;
+    // STRATA_NO_PLE_HOST: keep the PLE table loaded but stop using it (tests whether the PLE is the writer in this tier).
+    if (std::getenv("STRATA_NO_PLE_HOST")) {
+        ple_on_ = false;
+        std::puts("strata metal: PLE table loaded but disabled");
+    }
     // ple_conv_add reads F16.  F32 (Unsloth's UD-IQ3_XXS and up, Q8_0) and BF16 (Unsloth's UD-IQ1_S / IQ1_M / Q2_0 /
     // IQ2_XS / Q2_K_XL and their BF16 file) are narrowed here, as tools/iq_pack.py does for the host's pack; a BF16 tensor
     // read as F16 gave garbage from the first token on Metal only (the CUDA / HIP / SYCL engines read the pack's copy).
@@ -1498,7 +1503,9 @@ void Window::layer(std::vector<mtl::Dispatch>& ds, int l, int ntok, int64_t pos0
         loop_lora(ds, l, kAttn, XA_.b, N, bo_, 0, N, ntok);
     }
     // ---- the MoE
-    gr_read(ds, b + "hc_ffn", true, XF_, false, ntok);
+    // STRATA_SKIP_HCFFN_1: a single-token window has nothing to fold, so skip the hc_ffn read (falsification test for
+    // the XF_ overwrite hypothesis - see HANDOFF round 133).
+    if (!(ntok == 1 && std::getenv("STRATA_SKIP_HCFFN_1"))) gr_read(ds, b + "hc_ffn", true, XF_, false, ntok);
     act_rot(ds, XF_, N, ntok);
     const gguf::Tensor& trt = T(b + "ffn_gate_inp.weight");
     gemv(ds, trt, XF_, logits_, 512, ntok);
