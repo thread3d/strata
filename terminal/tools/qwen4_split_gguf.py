@@ -130,6 +130,8 @@ def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--gguf", required=True, help="the model's shard 1")
     ap.add_argument("--out", required=True)
+    ap.add_argument("--head-q8_0", action="store_true",
+                    help="write output.weight as Q8_0 when the source has it as BF16 (the Metal native head has no BF16 mmvq)")
     ap.add_argument("--shards", type=int, default=0,
                     help="how many shards the source is split into (0 = detect from a -00001-of-0000N.gguf name)")
     ap.add_argument("--keep-mtp", action="store_true",
@@ -199,6 +201,14 @@ def main() -> int:
 
     for t in all_tensors():
         if t.name.startswith(drop_prefix) or t.name == "per_layer_token_embd.weight":
+            continue
+        if a.head_q8_0 and t.name == "output.weight" and t.tensor_type == gguf.GGMLQuantizationType.BF16:
+            vals = gguf.quants.dequantize(t.data, t.tensor_type)
+            q = gguf.quants.quantize(vals, gguf.GGMLQuantizationType.Q8_0)
+            w.add_tensor(t.name, q, raw_dtype=gguf.GGMLQuantizationType.Q8_0)
+            written += 1
+            print("output.weight: BF16 -> Q8_0 (%d -> %d bytes; the native head has no BF16 mmvq)"
+                  % (t.data.nbytes, q.nbytes), flush=True)
             continue
         data = t.data
         if t.name in splits:
