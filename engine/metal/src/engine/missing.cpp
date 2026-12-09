@@ -89,6 +89,7 @@ void metal_crash(int sig, siginfo_t* si, void*) {
     raise(sig);
 }
 bool set_crash() {
+    if (std::getenv("STRATA_NO_CRASH_HANDLER")) return false;   // let a sanitizer report the fault itself
     struct sigaction sa {};
     sa.sa_sigaction = metal_crash;
     sa.sa_flags = SA_SIGINFO;

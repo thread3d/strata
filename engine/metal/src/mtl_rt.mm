@@ -1277,8 +1277,27 @@ Buffer Context::wrap(void* p, size_t bytes, size_t max_span) {
     for (size_t base = 0; base < bytes; base += r.stride) {
         const size_t len = std::min(maxlen, (bytes - base + pg - 1) / pg * pg);
         @autoreleasepool {   // as in alloc()
-            id<MTLBuffer> b = [impl_->dev newBufferWithBytesNoCopy:(uint8_t*) p + base length:len
+            uint8_t* q = (uint8_t*) p + base;
+            id<MTLBuffer> b = [impl_->dev newBufferWithBytesNoCopy:q length:len
                                                             options:MTLResourceStorageModeShared deallocator:nil];
+            if (!b) {
+                // macOS 11 / Metal 2 on an Intel Mac's AMD card refuses a no-copy buffer over a read-only
+                // private file mapping (the same refusal the single-buffer wrap() handles below): make the
+                // pages writable through MAP_PRIVATE (copy-on-write, so the file is never modified) and retry.
+                const uintptr_t page = 4096;
+                const uintptr_t lo = (uintptr_t) q & ~(page - 1);
+                const size_t span = len + ((uintptr_t) q - lo);
+                if (mprotect((void*) lo, span, PROT_READ | PROT_WRITE) == 0)
+                    b = [impl_->dev newBufferWithBytesNoCopy:q length:len
+                                                    options:MTLResourceStorageModeShared deallocator:nil];
+                if (!b) {   // last resort: a real shared buffer and a copy, so a refused wrap is not a dead end
+                    b = [impl_->dev newBufferWithLength:len options:MTLResourceStorageModeShared];
+                    if (b) {
+                        std::memcpy([b contents], q, len);
+                        std::fprintf(stderr, "mtl: wrap chunk %zu+%zu copied (no-copy refused)\n", base, len);
+                    }
+                }
+            }
             if (!b) {
                 std::fprintf(stderr, "mtl: wrap chunk %zu+%zu failed\n", base, len);
                 std::exit(4);
