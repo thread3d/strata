@@ -1880,6 +1880,11 @@ bool Window::run(int Tn, const int32_t* tokens, int64_t pos0, bool head, int32_t
             strata::kernels::ngram_rows(&tokens[t], prev, 1, main_ss_->ple.consts, rows + t * strata::kernels::PLE_N_HEADS);
             if (!rows_) { prev[0] = prev[1]; prev[1] = tokens[t]; }
         }
+        if (std::getenv("STRATA_PLE_ROWS")) {
+            std::fprintf(stderr, "plerows: prev %d %d tok %d rows %u %u %u %u\n",
+                         (int) main_ss_->ple_prev[0], (int) main_ss_->ple_prev[1], (int) tokens[0],
+                         (unsigned) rows[0], (unsigned) rows[1], (unsigned) rows[2], (unsigned) rows[3]);
+        }
         if (!main_ss_->ple.table->gather_batch(rows, (size_t) Tn, emb_.as<float>(), err)) return false;
     }
     tp_pre_ = now_ms();
