@@ -25,6 +25,7 @@ int gu_qk(int t) {
         case 42: return 64;
         case 144: case 145: case 147: case 148: case 149: return 128;   // TQ2_T / TQK6 / TQP5-7 gate/up (the CUDA engine's STRATA_GU_FMTS)
         case 8: return 32;   // Q8_0 (the UD-Q5/Q6_K_XL packs); Q5_0 / Q4_0 / Q4_1 gate/up have no Metal kernel (moe.metal GU_SET)
+        case 30: return 16;   // BF16 (raw bf16 experts of the unquantised file: moe.metal GU_SET(T_BF16), 16 values a block)
         default: return 0;
     }
 }
@@ -35,6 +36,7 @@ int d_qk(int t) {
         case 42: return 64;
         case 144: case 146: case 147: case 148: case 149: return 128;   // TQ2_T / TQK7 / TQP5-7 down
         case 20: case 7: case 6: case 8: return 32;   // IQ4_NL, Q5_1, Q5_0 (moe.metal DN_SET since 0.2.11 UD sets), Q8_0; Q4_0 / Q4_1 down have no Metal kernel
+        case 30: return 16;   // BF16 down (moe.metal DN_SET(T_BF16))
         default: return 0;
     }
 }
@@ -76,7 +78,8 @@ size_t iq_row_bytes(int t, int64_t n) noexcept {
 
 bool native_expert_supported(int gu_type, int d_type, int64_t n_embd, int64_t n_ff) noexcept {
     const int qg = gu_qk(gu_type), qd = d_qk(d_type);
-    return qg > 0 && qd > 0 && (is_iq(gu_type) || is_tq(gu_type)) && (is_iq(d_type) || is_tq(d_type)) && n_embd % qg == 0 && n_ff % qd == 0 &&
+    const auto expert_type_ok = [](int t) { return is_iq(t) || is_tq(t) || t == 30; };   // 30: BF16 experts
+    return qg > 0 && qd > 0 && expert_type_ok(gu_type) && expert_type_ok(d_type) && n_embd % qg == 0 && n_ff % qd == 0 &&
            n_embd % 256 == 0 && (n_ff * n_embd) % 256 == 0;   // (the trellis rows: 128-value blocks, 2560 = 20, 640 = 5)
 }
 

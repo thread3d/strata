@@ -130,6 +130,8 @@ def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--gguf", required=True, help="the model's shard 1")
     ap.add_argument("--out", required=True)
+    ap.add_argument("--shards", type=int, default=0,
+                    help="how many shards the source is split into (0 = detect from a -00001-of-0000N.gguf name)")
     ap.add_argument("--keep-mtp", action="store_true",
                     help="keep the in-file MTP block (blk.<trunk>) and block_count, so the Metal window can draft from "
                          "the model's own MTP layer (serve mode needs --spec T >= 2)")
@@ -141,6 +143,22 @@ def main() -> int:
     a = ap.parse_args()
     src = Path(a.gguf)
     r = gguf.GGUFReader(str(src))
+    # every shard, in order (the BF16 original puts layers 0-19 in shard 1, more in 2, the PLE in 3)
+    readers = [r]
+    m = re.match(r"^(.*)-00001-of-(\d{5})\.gguf$", src.name)
+    n_shards = a.shards or (int(m.group(2)) if m else 1)
+    if n_shards > 1:
+        if not m:
+            sys.exit("--shards %d given but %s is not named -00001-of-%05d.gguf" % (n_shards, src.name, n_shards))
+        for i in range(2, n_shards + 1):
+            pth = src.with_name("%s-%05d-of-%05d.gguf" % (m.group(1), i, n_shards))
+            readers.append(gguf.GGUFReader(str(pth)))
+            print("shard %d: %s" % (i, pth.name), flush=True)
+
+    def all_tensors():
+        for rd in readers:
+            for t in rd.tensors:
+                yield t
     meta = {k: f.contents() for k, f in r.fields.items() if not k.startswith("GGUF.")}
     arch = meta.get("general.architecture")
     if arch != "qwen4exp":
@@ -179,7 +197,7 @@ def main() -> int:
             val = list(val)[:trunk]
         w.add_key_value(key, val, vtype, subtype)
 
-    for t in r.tensors:
+    for t in all_tensors():
         if t.name.startswith(drop_prefix) or t.name == "per_layer_token_embd.weight":
             continue
         data = t.data
