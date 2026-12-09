@@ -953,6 +953,19 @@ bool Window::init(const strata::core::ModelGeometry& g, strata::core::SessionSta
     al_ = A(4 * MAXT * G_HV); be_ = A(4 * MAXT * G_HV); yg_ = A(4 * MAXT * G_ZV); logits_ = A(4 * MAXT * 512);
     ids_ = A(4 * MAXT * TOPK); wts_ = A(4 * MAXT * TOPK); plan_ = A(4 * P_INTS); h_ = A(4 * MAXT * TOPK * NFF);
     ye_ = A(4 * MAXT * TOPK * N); gsh_ = A(4 * MAXT * NFF); ush_ = A(4 * MAXT * NFF); ysh_ = A(4 * MAXT * N);
+    // STRATA_STRATA_ZERO: define the .strata expert scratch before the window runs. The chain writes sgu_/h_/ye_ per
+    // pair, and a slot the dispatches do not cover keeps whatever the buffer inherited - which changes with the arena
+    // layout and with every run (measured: the output varies run to run and between STRATA_METAL_ARENA_GB=1 and 3).
+    if (std::getenv("STRATA_STRATA_ZERO") != nullptr) {
+        auto zero = [&](const mtl::Buffer& b, size_t bytes) {
+            static std::vector<uint8_t> z;
+            if (z.size() < bytes) z.assign(bytes, 0);
+            (void) cx_->stage_write(b, z.data(), 0, bytes);
+        };
+        zero(sgu_, (size_t) 4 * MAXT * TOPK * 2 * NFF);
+        zero(h_, (size_t) 4 * MAXT * TOPK * NFF);
+        zero(ye_, (size_t) 4 * MAXT * TOPK * N);
+    }
     sg_ = A(4 * MAXT * 4); qfull_ = A(4 * MAXT * G_QFULL); kcur_ = A(4 * MAXT * G_KV); vcur_ = A(4 * MAXT * G_KV);
     iqr_ = A(4 * MAXT * G_IQR); ikr_ = A(4 * MAXT * G_ID); qcur_ = A(4 * MAXT * G_QOUT); qidx_ = A(4 * MAXT * G_IH * G_ID);
     scores_ = A(4 * (size_t) MAXT * MB); qids_ = A(4 * MAXT * G_BUD); part_ = A(4 * (size_t) MAXT * G_QCHUNKS2 * G_QH * (G_QD + 2));
