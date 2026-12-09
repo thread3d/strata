@@ -73,6 +73,9 @@ void Window::nanscan(const std::vector<mtl::Dispatch>& ds, int Tn, const int32_t
                 std::vector<int32_t> ids((size_t) Tn * TOPK, 0);
                 std::memcpy(ids.data(), ids_.ptr, ids.size() * sizeof(int32_t));
                 if (std::FILE* ff = std::fopen("/tmp/ids.bin", "wb")) { std::fwrite(ids.data(), 4, ids.size(), ff); std::fclose(ff); }
+                std::vector<float> wt((size_t) Tn * TOPK, 0.0f);
+                std::memcpy(wt.data(), wts_.ptr, wt.size() * sizeof(float));
+                if (std::FILE* ff = std::fopen("/tmp/wts.bin", "wb")) { std::fwrite(wt.data(), 4, wt.size(), ff); std::fclose(ff); }
                 dump_done = true;
                 std::fprintf(stderr, "nanscan: dumped ye/act/ids at group %zu (armed %zu)\n", j, dump_arm_at);
             }

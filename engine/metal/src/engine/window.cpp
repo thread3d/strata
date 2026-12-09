@@ -2030,7 +2030,7 @@ bool Window::finish_rows(int Tn, const int32_t* tokens, int32_t* out, double t0)
 }
 
 double Window::run_ds(Cached& c) {
-    if (!stream_) return cx_->run_graph(c.ds);
+    if (!stream_) return cx_->run_graph(c.ds, c.ds.size(), std::getenv("STRATA_METAL_SERIAL") != nullptr);
     run_cut_l_ = c.cut_l.empty() ? nullptr : &c.cut_l;
     const double r = cx_->run_graph_seg(c.ds, c.cuts, [](void* u, int s) { ((Window*) u)->at_cut(s); }, this);
     run_cut_l_ = nullptr;
