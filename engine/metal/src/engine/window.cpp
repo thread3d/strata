@@ -1802,10 +1802,10 @@ void Window::ple_cpu(int Tn) {
     const uint16_t* kw = kw_host();
     std::vector<float> key(hc_dim), query(hc_dim), gated(hc_dim), norm(hc_dim), hist = ple_hist_;
     for (int t = 0; t < Tn; ++t) {
-        float* hidden = R_.as<float>() + (size_t) t * HC * N;
-        gnorm(pkey_.as<float>() + (size_t) t * hc_dim, nkey, key.data(), N, HC, NG_RMS_EPS);
+        float* hidden = (float*) cx_->host_ptr(R_, 0) + (size_t) t * HC * N;
+        gnorm((const float*) cx_->host_ptr(pkey_, 0) + (size_t) t * hc_dim, nkey, key.data(), N, HC, NG_RMS_EPS);
         gnorm(hidden, nqry, query.data(), N, HC, NG_RMS_EPS);
-        const float* value = pval_.as<float>() + (size_t) t * N;
+        const float* value = (const float*) cx_->host_ptr(pval_, 0) + (size_t) t * N;
         float gate[HC];
         const float inv_sqrt_n = 1.0f / std::sqrt((float) N);
         for (int c = 0; c < HC; ++c) {
@@ -1865,7 +1865,7 @@ bool Window::run(int Tn, const int32_t* tokens, int64_t pos0, bool head, int32_t
             }
             tok = 0;
         }
-        float* r = R_.as<float>() + (size_t) t * HC * N;
+        float* r = (float*) cx_->host_ptr(R_, 0) + (size_t) t * HC * N;
         if (const float* img = img_row(pos0 + t)) std::memcpy(r, img, (size_t) N * 4);
         else ref::dequant(te.type, (const uint8_t*) cx_->host_ptr(W_, te.offset + (size_t) tok * rb), r, N);
         for (int c = 1; c < HC; ++c) std::memcpy(r + (size_t) c * N, r, (size_t) N * 4);
@@ -2056,7 +2056,7 @@ bool Window::finish_rows(int Tn, const int32_t* tokens, int32_t* out, double t0)
         SeqSet& s = *sets_[(size_t) rows_set_[t]];
         s.hp = 1 - s.hp;
         if (ple_on_) {
-            const float* norm = normW_.as<float>() + (size_t) t * strata::kernels::NG_HC_DIM;
+            const float* norm = (const float*) cx_->host_ptr(normW_, 0) + (size_t) t * strata::kernels::NG_HC_DIM;
             for (int c = 0; c < strata::kernels::NG_HC_DIM; ++c) {
                 float* col = s.pleHist.as<float>() + (size_t) c * strata::kernels::NG_HIST;
                 for (int r = 0; r + 1 < strata::kernels::NG_HIST; ++r) col[r] = col[r + 1];
@@ -2890,7 +2890,7 @@ bool Window::commit(int n_keep, std::string& err) {
     strata::core::SessionState& ss = *ss_;
     for (int t = 0; t < n_keep; ++t) {
         if (ple_on_) {
-            const float* norm = normW_.as<float>() + (size_t) t * NG_HC_DIM;
+            const float* norm = (const float*) cx_->host_ptr(normW_, 0) + (size_t) t * NG_HC_DIM;
             for (int c = 0; c < NG_HC_DIM; ++c) {
                 float* col = pleHist_.as<float>() + (size_t) c * NG_HIST;
                 for (int r = 0; r + 1 < NG_HIST; ++r) col[r] = col[r + 1];
