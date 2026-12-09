@@ -394,12 +394,18 @@ bool native_fmt(int gu_type, int d_type, int64_t n_embd, int64_t n_ff, NativeFmt
     const bool tq_g = tq_supported(gu_type), tq_d = tq_supported(d_type);
     const Tr tg = tq_g ? Tr{} : traits(gu_type);
     const Tr td = tq_d ? Tr{} : traits(d_type);
-    if ((!tq_g && !tg.has_dot()) || (!tq_d && !td.has_dot())) {
-        err = "native experts: " STRATA_POOL_LIB " has no dot product for type " + std::to_string(!tq_g && !tg.has_dot() ? gu_type : d_type);
-        return false;
+    const bool g_ok = tq_g || tg.has_dot(), d_ok = tq_d || td.has_dot();
+    const bool gpu_only = std::getenv("STRATA_EXPERTS_GPU_ONLY") != nullptr;   // --no-pool: no CPU half to feed
+    if (!g_ok || !d_ok) {
+        if (!gpu_only) {
+            err = "native experts: " STRATA_POOL_LIB " has no dot product for type " + std::to_string(!g_ok ? gu_type : d_type);
+            return false;
+        }
+        std::fprintf(stderr, "strata generate: experts: type %d has no CPU dot; GPU-only layout (--no-pool)\n",
+                     !g_ok ? gu_type : d_type);
     }
-    const int vdt_g = tq_g ? kTQ8_0 : tg.vec_dot_type;
-    const int vdt_d = tq_d ? kTQ8_0 : td.vec_dot_type;
+    const int vdt_g = tq_g ? kTQ8_0 : (g_ok ? tg.vec_dot_type : kTQ8_0);
+    const int vdt_d = tq_d ? kTQ8_0 : (d_ok ? td.vec_dot_type : kTQ8_0);
     const Tr ag = traits(vdt_g);
     const Tr ad = traits(vdt_d);
     if (!ag.has_from_float() || !ad.has_from_float()) {

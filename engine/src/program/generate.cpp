@@ -4133,7 +4133,7 @@ int main(int argc, char** argv) {
         else if (a == "--embd-gguf") o.embd_gguf = next("--embd-gguf");
         else if (a == "--native-dense-gguf") o.native_dense_gguf.push_back(next("--native-dense-gguf"));
         else if (a == "--no-capture") o.no_capture = true;
-        else if (a == "--no-pool") o.no_pool = true;
+        else if (a == "--no-pool") { o.no_pool = true; setenv("STRATA_EXPERTS_GPU_ONLY", "1", 0); }   // the CPU half of the expert layout is unused, so a type it cannot dot is allowed (BF16)
         else if (a == "--sync-every-layer") o.sync_every_layer = true;
         else if (a == "--stage-timing") o.stage_timing = true;
         else if (a == "--graph-only") o.graph_only = true;
