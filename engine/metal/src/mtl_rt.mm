@@ -1263,7 +1263,12 @@ bool Context::stage_write(const Buffer& b, const void* src, size_t off, size_t b
 }
 
 Buffer Context::wrap(void* p, size_t bytes, size_t max_span) {
-    const size_t pg = 16384, maxlen = [impl_->dev maxBufferLength] / pg * pg;
+    const size_t pg = 16384;
+    // STRATA_WRAP_CHUNK_BYTES: override the chunk ceiling so the chunk COUNT can be varied (testing whether the .strata
+    // expert path's chunk views are what makes that tier non-deterministic). Unset: the device's maxBufferLength.
+    const size_t chunk_cap = std::getenv("STRATA_WRAP_CHUNK_BYTES") ? (size_t) std::strtoull(std::getenv("STRATA_WRAP_CHUNK_BYTES"), nullptr, 10)
+                                                                   : (size_t) [impl_->dev maxBufferLength];
+    const size_t maxlen = chunk_cap / pg * pg;
     if (bytes <= maxlen || std::getenv("STRATA_METAL_WRAP_SPLIT") && std::string(std::getenv("STRATA_METAL_WRAP_SPLIT")) == "0")
         return wrap(p, bytes);
     const size_t span = (max_span + pg - 1) / pg * pg;
@@ -1317,7 +1322,12 @@ Buffer Context::wrap(void* p, size_t bytes, size_t max_span) {
 }
 
 Buffer Context::alloc_chunked(size_t bytes, size_t max_span) {
-    const size_t pg = 16384, maxlen = [impl_->dev maxBufferLength] / pg * pg;
+    const size_t pg = 16384;
+    // STRATA_WRAP_CHUNK_BYTES: override the chunk ceiling so the chunk COUNT can be varied (testing whether the .strata
+    // expert path's chunk views are what makes that tier non-deterministic). Unset: the device's maxBufferLength.
+    const size_t chunk_cap = std::getenv("STRATA_WRAP_CHUNK_BYTES") ? (size_t) std::strtoull(std::getenv("STRATA_WRAP_CHUNK_BYTES"), nullptr, 10)
+                                                                   : (size_t) [impl_->dev maxBufferLength];
+    const size_t maxlen = chunk_cap / pg * pg;
     if (bytes <= maxlen) return alloc(bytes);
     const size_t span = (max_span + pg - 1) / pg * pg;
     if (span >= maxlen / 2) {
