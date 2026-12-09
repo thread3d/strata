@@ -389,3 +389,8 @@ kernel void q4m_moe_dn_t(device const uchar* sec4 [[buffer(0)]], device const Sx
         }
     }
 }
+
+// buf[i] = 0 for i < n; the .strata scratch is zeroed with this before a window so no kernel can read a slot it never wrote
+kernel void q4m_fill0(device float* buf [[buffer(0)]], constant uint& n [[buffer(1)]], uint i [[thread_position_in_grid]]) {
+    if (i < n) buf[i] = 0.0f;
+}

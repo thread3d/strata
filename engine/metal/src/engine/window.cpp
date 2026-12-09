@@ -956,16 +956,10 @@ bool Window::init(const strata::core::ModelGeometry& g, strata::core::SessionSta
     // STRATA_STRATA_ZERO: define the .strata expert scratch before the window runs. The chain writes sgu_/h_/ye_ per
     // pair, and a slot the dispatches do not cover keeps whatever the buffer inherited - which changes with the arena
     // layout and with every run (measured: the output varies run to run and between STRATA_METAL_ARENA_GB=1 and 3).
-    if (std::getenv("STRATA_STRATA_ZERO") != nullptr) {
-        auto zero = [&](const mtl::Buffer& b, size_t bytes) {
-            static std::vector<uint8_t> z;
-            if (z.size() < bytes) z.assign(bytes, 0);
-            (void) cx_->stage_write(b, z.data(), 0, bytes);
-        };
-        zero(sgu_, (size_t) 4 * MAXT * TOPK * 2 * NFF);
-        zero(h_, (size_t) 4 * MAXT * TOPK * NFF);
-        zero(ye_, (size_t) 4 * MAXT * TOPK * N);
-    }
+    // STRATA_STRATA_ZERO: zero the .strata expert scratch on the GPU before anything reads it. Context::stage_write
+    // cannot write sgu_ (it returns false for a non-device-only buffer whose ptr is null), so the earlier host-side
+    // attempt silently skipped the gate/up buffer; a fill dispatch works for every buffer the kernels write.
+    const bool strata_zero = std::getenv("STRATA_STRATA_ZERO") != nullptr;
     sg_ = A(4 * MAXT * 4); qfull_ = A(4 * MAXT * G_QFULL); kcur_ = A(4 * MAXT * G_KV); vcur_ = A(4 * MAXT * G_KV);
     iqr_ = A(4 * MAXT * G_IQR); ikr_ = A(4 * MAXT * G_ID); qcur_ = A(4 * MAXT * G_QOUT); qidx_ = A(4 * MAXT * G_IH * G_ID);
     scores_ = A(4 * (size_t) MAXT * MB); qids_ = A(4 * MAXT * G_BUD); part_ = A(4 * (size_t) MAXT * G_QCHUNKS2 * G_QH * (G_QD + 2));
@@ -1605,6 +1599,17 @@ void Window::layer(std::vector<mtl::Dispatch>& ds, int l, int ntok, int64_t pos0
             one("q4m_g_scatter", {mtl::Arg::B(ids_), mtl::Arg::B(sxg_), mtl::Arg::V(sa)}, (P_ + 255) / 256, 1, 256);
             one("q4m_moe_gu_t", {mtl::Arg::B(sx4_), mtl::Arg::B(sxd_), mtl::Arg::B(sxg_), mtl::Arg::B(xrb), mtl::Arg::B(sgu_), mtl::Arg::V(sa)}, (2 * NFF + 3) / 4, (uint32_t) nexp_, 128);
         } else {
+        if (std::getenv("STRATA_STRATA_ZERO") != nullptr) {
+            for (auto [bufp, cnt] : {std::pair<const mtl::Buffer*, uint32_t>{&sgu_, (uint32_t) (ntok * TOPK * 2 * NFF)},
+                                     {&h_, (uint32_t) (ntok * TOPK * NFF)},
+                                     {&ye_, (uint32_t) (ntok * TOPK * N)}}) {
+                mtl::Dispatch fd;
+                fd.p = P(lsx_, "q4m_fill0", {}, "q4m_fill0");
+                fd.args = {mtl::Arg::B(*bufp), mtl::Arg::V(*reinterpret_cast<const uint32_t*>(&cnt))};
+                fd.grid[0] = (cnt + 255) / 256; fd.grid[1] = 1; fd.tg[0] = 256;
+                push(ds, fd);
+            }
+        }
         sx_dispatch("q4m_moe_gu", {mtl::Arg::B(sxd_), mtl::Arg::B(ids_), mtl::Arg::B(xrb), mtl::Arg::B(sgu_)},
                     (2 * NFF + 3) / 4, P_, 128);
         }
