@@ -5574,6 +5574,17 @@ int main(int argc, char** argv) {
             // and of Unsloth's UD-Q4_K_XL, shard 1 of Swift's
             {
                 const strata::GgufModel model(o.native_shards);
+                // A .strata (qwen4exp.strata_experts) pack keeps its routed experts in the owner file and carries only
+                // PLACEHOLDER expert tensors in the GGUF (256 x 1 x 256, 144 B an expert).  The CPU expert pool reads
+                // those placeholders through native_experts.txt, so it computes noise: measured on Qwen4-35B-A3B
+                // Compact, the FFN-off ablation picks the wrong first token with the pool on (11) and the right one
+                // with it off (513).  The GPU q4m_* path reads the real bytes, so skipping the pool is what
+                // --no-pool already does by hand.
+                if (!o.no_pool && model.meta().metadata().count("qwen4exp.strata_experts") != 0) {
+                                        setenv("STRATA_EXPERTS_GPU_ONLY", "1", 0);   // the same side effect the --no-pool flag has
+o.no_pool = true;
+                    std::fprintf(stderr, "strata generate: the CPU expert pool is skipped: a .strata pack's placeholder experts carry no weights\n");
+                }
                 if (o.ple_gguf.empty() && !o.no_ple) {
                     size_t at = 0;
                     if (model.find("per_layer_token_embd.weight", &at) != nullptr) o.ple_gguf = o.native_shards[at];
