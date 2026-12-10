@@ -183,7 +183,9 @@ kernel void q4m_moe_gu(device const uchar* sec4 [[buffer(0)]], device const SxDe
     if (row >= rows) return;
     const int p = int(gid.y), token = p / a.topk;
     const uint lane = tid & 31;
-    const SxDesc d = desc[a.layer_base + ids[p]];
+    const int xid = ids[p];
+    if (xid < 0 || xid >= 256) return;   // STRATA_ID_GUARD: an out-of-range router id would read past the descriptor table
+    const SxDesc d = desc[a.layer_base + xid];
     const bool chunked = a.chunk_hi > a.chunk_lo;
     if (chunked && (d.off < a.chunk_lo || d.off >= a.chunk_hi)) return;   // this expert lives in another chunk's buffer
     device const uchar* body = sec4 + (chunked ? d.off - a.chunk_lo : d.off);
@@ -199,7 +201,9 @@ kernel void q4m_moe_act(device const uchar* sec4 [[buffer(0)]], device const SxD
                         device const float* gu [[buffer(3)]], device float* act [[buffer(4)]], constant SxArgs& a [[buffer(5)]],
                         uint p [[threadgroup_position_in_grid]], uint tid [[thread_index_in_threadgroup]]) {
     const uint lane = tid & 31, b = tid >> 5;
-    const SxDesc da = desc[a.layer_base + ids[p]];
+    const int xida = ids[p];
+    if (xida < 0 || xida >= 256) return;
+    const SxDesc da = desc[a.layer_base + xida];
     const bool chunked_a = a.chunk_hi > a.chunk_lo;
     if (chunked_a && (da.off < a.chunk_lo || da.off >= a.chunk_hi)) return;
     device const half* sxd = (device const half*)(sec4 + (chunked_a ? da.off - a.chunk_lo : da.off));
@@ -223,7 +227,9 @@ kernel void q4m_moe_dn(device const uchar* sec4 [[buffer(0)]], device const SxDe
     if (row >= a.n_embd) return;
     const int p = int(gid.y);
     const uint lane = tid & 31;
-    const SxDesc d = desc[a.layer_base + ids[p]];
+    const int xid = ids[p];
+    if (xid < 0 || xid >= 256) return;   // STRATA_ID_GUARD: an out-of-range router id would read past the descriptor table
+    const SxDesc d = desc[a.layer_base + xid];
     const bool chunked = a.chunk_hi > a.chunk_lo;
     if (chunked && (d.off < a.chunk_lo || d.off >= a.chunk_hi)) return;   // this expert lives in another chunk's buffer
     device const uchar* body = sec4 + (chunked ? d.off - a.chunk_lo : d.off);

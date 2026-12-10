@@ -71,6 +71,30 @@ void Window::nanscan(const std::vector<mtl::Dispatch>& ds, int Tn, const int32_t
                 if (!ye_.device_only) std::memcpy(hb.data(), ye_.ptr, hb.size() * 4);
                 else (void) cx_->read_back(ye_, hb.data(), 0, hb.size() * 4);
                 char path[64];
+                {
+                    const size_t nn = (size_t) Tn * N;
+                    auto dumpj = [&](const mtl::Buffer& b, size_t cnt, const char* tag) {
+                        std::vector<float> hb(cnt, 0.0f);
+                        (void) cx_->read_back(b, hb.data(), 0, cnt * 4);   // never b.ptr: stale CPU view on this port
+                        char pj[64];
+                        std::snprintf(pj, sizeof pj, "/tmp/%s%03zu.bin", tag, j);
+                        if (std::FILE* fj = std::fopen(pj, "wb")) { std::fwrite(hb.data(), 4, cnt, fj); std::fclose(fj); }
+                    };
+                    {
+                        std::vector<int32_t> idv((size_t) Tn * TOPK, 0);
+                        std::memcpy(idv.data(), ids_.ptr, idv.size() * sizeof(int32_t));
+                        char pi[64];
+                        std::snprintf(pi, sizeof pi, "/tmp/tids%03zu.bin", j);
+                        if (std::FILE* fi = std::fopen(pi, "wb")) { std::fwrite(idv.data(), 4, idv.size(), fi); std::fclose(fi); }
+                    }
+                    dumpj(XF_.b, (size_t) 4 * MAXT * N, "txf");
+                    dumpj(sxr_, (size_t) Tn * N, "tsxr");
+                    dumpj(wts_, (size_t) Tn * TOPK, "twts");
+                    dumpj(sgu_, (size_t) Tn * TOPK * 2 * NFF, "tsgu");
+                    dumpj(bo_, nn, "tbo");
+                    dumpj(gated_, (size_t) Tn * 4 * N, "tgated");
+                    dumpj(normW_, (size_t) Tn * 4 * N, "tnormw");
+                }
                 std::snprintf(path, sizeof path, "/tmp/yeg%03zu.bin", j);
                 if (std::FILE* ff = std::fopen(path, "wb")) { std::fwrite(hb.data(), 4, hb.size(), ff); std::fclose(ff); }
                 ++written;
@@ -93,6 +117,11 @@ void Window::nanscan(const std::vector<mtl::Dispatch>& ds, int Tn, const int32_t
                 dumpf(sg_, (size_t) Tn * 4, "/tmp/sg.bin");
                 dumpf(gsh_, (size_t) Tn * NFF, "/tmp/gsh.bin");
                 dumpf(ush_, (size_t) Tn * NFF, "/tmp/ush.bin");
+                dumpf(emb_, (size_t) Tn * N, "/tmp/emb.bin");
+                dumpf(XF_.b, (size_t) 4 * MAXT * N, "/tmp/xf.bin");
+                dumpf(gated_, (size_t) Tn * 4 * N, "/tmp/gated.bin");
+                dumpf(normW_, (size_t) Tn * 4 * N, "/tmp/normw.bin");
+                dumpf(bo_, (size_t) Tn * N, "/tmp/bo.bin");
                 dumpf(sxr_, (size_t) Tn * N, "/tmp/sxr.bin");
                 dumpf(ye_, (size_t) Tn * TOPK * N, "/tmp/ye.bin");
                 dumpf(h_, (size_t) Tn * TOPK * NFF, "/tmp/act.bin");
